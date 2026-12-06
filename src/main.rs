@@ -1,0 +1,84 @@
+use std::sync::Arc;
+
+use anyhow::Context;
+use tokio::signal;
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+
+use sse::{
+    application::chat_service::ChatService,
+    config::Config,
+    http::{self, AppState},
+    infrastructure::llama::LlamaLlmProvider,
+    infrastructure::redis::{RedisMessageEventLog, connect_to_redis},
+};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    init_tracing();
+
+    let config = Config::from_env()?;
+
+    let llm_provider = Arc::new(LlamaLlmProvider::new(
+        reqwest::Client::new(),
+        config.llm_url,
+        config.llm_model,
+    ));
+
+    let redis = connect_to_redis(&config.redis_url).await?;
+    let event_log = Arc::new(RedisMessageEventLog::new(redis));
+
+    let state = AppState {
+        chat_service: Arc::new(ChatService::new(llm_provider, event_log)),
+    };
+
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 3000));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("failed to bind {addr}"))?;
+
+    tracing::debug!("listening on {addr}");
+
+    axum::serve(listener, http::router(state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .context("failed to serve")?;
+
+    Ok(())
+}
+
+fn init_tracing() {
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                format!("{}=debug,tower_http=debug", env!("CARGO_CRATE_NAME")).into()
+            }),
+        )
+        .with(tracing_subscriber::fmt::layer())
+        .init();
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        signal::ctrl_c()
+            .await
+            .expect("failed to register ctrl+c handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        signal::unix::signal(signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+
+    tracing::info!("shutdown signal received");
+}

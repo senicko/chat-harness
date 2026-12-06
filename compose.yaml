@@ -1,0 +1,53 @@
+services:
+    postgres:
+        image: postgres:19-alpine
+        container_name: postgres
+        restart: unless-stopped
+        ports:
+            - "5423:5432"
+        environment:
+            POSTGRES_USER: ${POSTGRES_USER:?}
+            POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+            POSTGRES_DB: ${POSTGRES_DB:?}
+        healthcheck:
+            test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d ${POSTGRES_DB}"]
+
+    caddy:
+        image: caddy:alpine
+        container_name: caddy
+        restart: unless-stopped
+        ports:
+            - "80:80"
+            - "443:443"
+            - "443:443/udp"
+        extra_hosts:
+            - "host.docker.internal:host-gateway"
+        volumes:
+            - ./conf:/etc/caddy
+            - caddy_data:/data
+            - caddy_config:/config
+
+    redis:
+        image: redis:alpine
+        container_name: redis
+        restart: unless-stopped
+        ports:
+            - "6379:6379"
+        command: redis-server --save 20 1 --loglevel warning --requirepass ${REDIS_PASSWORD:?}
+        volumes:
+            - redis_data:/data
+
+    model:
+        provider:
+            type: model
+            options:
+                model: ai/gemma4:26b-a4b-qat
+                context_size: 32768
+                runtime_flags:
+                    - "--parallel"
+                    - "1"
+
+volumes:
+    caddy_data:
+    caddy_config:
+    redis_data:
