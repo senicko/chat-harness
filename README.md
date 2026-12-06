@@ -53,26 +53,6 @@ pnpm dev
 
 Open https://localhost. Caddy routes `/api` to the server and everything else to the Vite dev server.
 
-### Scripts
-
-| Script                  | What it does                                            |
-| ----------------------- | ------------------------------------------------------- |
-| `pnpm dev`              | Services, migrations, server and client together        |
-| `pnpm dev:server`       | Only the server (`cargo run`)                           |
-| `pnpm dev:client`       | Only the Vite dev server                                |
-| `pnpm services:up`      | Start the compose services and wait until they are up   |
-| `pnpm services:down`    | Stop the compose services                               |
-| `pnpm db:migrate`       | Apply database migrations                               |
-| `pnpm build`            | Release build of the server and production client build |
-| `pnpm test`             | Server tests                                            |
-| `pnpm lint`             | Clippy and ESLint                                       |
-| `pnpm typecheck`        | `cargo check` and `tsc`                                 |
-| `pnpm format`           | rustfmt and Prettier                                    |
-
-Create a new migration with `sqlx migrate add --source server/migrations <name>`. Never edit a migration that has already been applied.
-
-If curl does not use the system trust store, pass the certificate explicitly with `--cacert /tmp/root.crt`, for example `curl --cacert /tmp/root.crt https://localhost/health`.
-
 ### Tests
 
 Repository tests need Postgres from compose. Each test runs against its own throwaway database created through `DATABASE_URL`:
