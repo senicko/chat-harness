@@ -1,0 +1,21 @@
+{
+  "name": "sse",
+  "private": true,
+  "packageManager": "pnpm@12.25.1",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "pnpm services:up && pnpm db:migrate && pnpm --recursive --parallel run dev",
+    "dev:client": "pnpm --filter client run dev",
+    "dev:server": "pnpm --filter server run dev",
+    "services:up": "docker compose up --detach --wait",
+    "services:down": "docker compose down",
+    "db:migrate": "sqlx migrate run --source server/migrations",
+    "build": "pnpm --recursive run build",
+    "test": "pnpm --recursive run test",
+    "lint": "pnpm --recursive run lint",
+    "typecheck": "pnpm --recursive run typecheck",
+    "format": "pnpm --recursive run format"
+  }
+}

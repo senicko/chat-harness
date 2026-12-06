@@ -1,0 +1,207 @@
+use std::convert::Infallible;
+
+use axum::{
+    Json, Router,
+    extract::{
+        Path, State,
+        rejection::{JsonRejection, PathRejection},
+    },
+    http::{HeaderMap, StatusCode},
+    response::{
+        IntoResponse,
+        sse::{Event, KeepAlive, Sse},
+    },
+    routing::get,
+};
+use futures_util::{Stream, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::domain::{
+    chat::{Chat, ChatId, ChatSummary, Message, MessageId, MessageStatus},
+    llm::Role,
+    message_event_log::{EntryId, MessageEvent},
+};
+
+use super::{AppState, problem::ProblemDetails};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_chats_handler).post(create_chat_handler))
+        .route(
+            "/{id}/messages",
+            get(list_messages_handler).post(send_message_handler),
+        )
+        .route(
+            "/{chat_id}/messages/{message_id}/events",
+            get(message_events_handler),
+        )
+}
+
+#[derive(Deserialize)]
+struct CreateChatRequest {
+    title: String,
+}
+
+#[derive(Deserialize)]
+struct SendMessageRequest {
+    content: String,
+}
+
+#[derive(Serialize)]
+struct ChatDto {
+    id: ChatId,
+    title: String,
+    generating: bool,
+}
+
+impl From<Chat> for ChatDto {
+    fn from(chat: Chat) -> Self {
+        Self {
+            id: chat.id,
+            title: chat.title,
+            generating: false,
+        }
+    }
+}
+
+impl From<ChatSummary> for ChatDto {
+    fn from(summary: ChatSummary) -> Self {
+        Self {
+            generating: summary.generating,
+            ..Self::from(summary.chat)
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct MessageDto {
+    id: MessageId,
+    role: RoleDto,
+    content: String,
+    reasoning: String,
+    status: StatusDto,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum RoleDto {
+    User,
+    Assistant,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum StatusDto {
+    Generating,
+    Completed,
+    Failed,
+}
+
+impl From<Message> for MessageDto {
+    fn from(message: Message) -> Self {
+        let role = match message.role {
+            Role::User => RoleDto::User,
+            Role::Assistant => RoleDto::Assistant,
+        };
+
+        let status = match message.status {
+            MessageStatus::Generating => StatusDto::Generating,
+            MessageStatus::Completed => StatusDto::Completed,
+            MessageStatus::Failed => StatusDto::Failed,
+        };
+
+        Self {
+            id: message.id,
+            role,
+            content: message.content,
+            reasoning: message.reasoning,
+            status,
+        }
+    }
+}
+
+async fn create_chat_handler(
+    State(state): State<AppState>,
+    body: Result<Json<CreateChatRequest>, JsonRejection>,
+) -> Result<impl IntoResponse, ProblemDetails> {
+    let Json(req) = body?;
+    let chat = state.chat_service.create_chat(req.title).await?;
+
+    Ok((StatusCode::CREATED, Json(ChatDto::from(chat))))
+}
+
+async fn list_chats_handler(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ChatDto>>, ProblemDetails> {
+    let chats = state.chat_service.list_chats().await?;
+
+    Ok(Json(chats.into_iter().map(ChatDto::from).collect()))
+}
+
+async fn list_messages_handler(
+    State(state): State<AppState>,
+    path: Result<Path<ChatId>, PathRejection>,
+) -> Result<Json<Vec<MessageDto>>, ProblemDetails> {
+    let Path(chat_id) = path?;
+    let messages = state.chat_service.list_messages(chat_id).await?;
+
+    Ok(Json(messages.into_iter().map(MessageDto::from).collect()))
+}
+
+async fn send_message_handler(
+    State(state): State<AppState>,
+    path: Result<Path<ChatId>, PathRejection>,
+    body: Result<Json<SendMessageRequest>, JsonRejection>,
+) -> Result<impl IntoResponse, ProblemDetails> {
+    let Path(chat_id) = path?;
+    let Json(req) = body?;
+    let reply = state.chat_service.send(chat_id, req.content).await?;
+
+    Ok((StatusCode::ACCEPTED, Json(MessageDto::from(reply))))
+}
+
+async fn message_events_handler(
+    State(state): State<AppState>,
+    path: Result<Path<(ChatId, MessageId)>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ProblemDetails> {
+    let Path((chat_id, message_id)) = path?;
+
+    let after = headers
+        .get("last-event-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+
+    let events = state
+        .chat_service
+        .events(chat_id, message_id, after)
+        .await?
+        .take_while(|item| {
+            if let Err(e) = item {
+                tracing::error!(error = format!("{e:#}"), "message event stream failed");
+            }
+
+            std::future::ready(item.is_ok())
+        })
+        .filter_map(|item| std::future::ready(item.ok()))
+        .map(|(entry_id, event)| Ok(to_sse(entry_id, event)));
+
+    Ok(Sse::new(events).keep_alive(KeepAlive::default()))
+}
+
+// Every event carries JSON data, as browsers drop events without data.
+fn to_sse(entry_id: EntryId, event: MessageEvent) -> Event {
+    let (name, data) = match event {
+        MessageEvent::Started => ("started", json!({})),
+        MessageEvent::Reasoning(text) => ("reasoning", json!({ "text": text })),
+        MessageEvent::Delta(text) => ("delta", json!({ "text": text })),
+        MessageEvent::Finished => ("finished", json!({})),
+        MessageEvent::Failed => ("failed", json!({})),
+    };
+
+    Event::default()
+        .id(entry_id)
+        .event(name)
+        .data(data.to_string())
+}

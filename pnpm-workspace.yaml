@@ -1,0 +1,12 @@
+packages:
+  - client
+  - server
+
+allowBuilds:
+  react-native-enriched-markdown: false
+
+packageExtensions:
+  react-native-enriched-markdown:
+    peerDependenciesMeta:
+      react-native:
+        optional: true
