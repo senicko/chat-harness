@@ -134,7 +134,7 @@ const CATALOG: [Artifact; 22] = [
         size: 3349516256,
         hash: "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
         file: "gemma-4-e2.gguf",
-        template: Template::Gemma,
+        template: Template::Gemma { thought: false },
     },
     Artifact {
         name: "Gemma 4 E4B",
@@ -142,7 +142,7 @@ const CATALOG: [Artifact; 22] = [
         size: 5154941280,
         hash: "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee",
         file: "gemma-4-e4.gguf",
-        template: Template::Gemma,
+        template: Template::Gemma { thought: false },
     },
     Artifact {
         name: "Gemma 4 12B",
@@ -150,7 +150,7 @@ const CATALOG: [Artifact; 22] = [
         size: 6975879296,
         hash: "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b",
         file: "gemma-4-12.gguf",
-        template: Template::Gemma,
+        template: Template::Gemma { thought: true },
     },
     Artifact {
         name: "Gemma 4 26B A4B",
@@ -158,7 +158,7 @@ const CATALOG: [Artifact; 22] = [
         size: 14439363584,
         hash: "3eca3b8f6d7baf218a7dd6bba5fb59a56ee25fe2d567b6f5f589b4f697eca51d",
         file: "gemma-4-26-a4.gguf",
-        template: Template::Gemma,
+        template: Template::Gemma { thought: true },
     },
     Artifact {
         name: "Gemma 4 31B",
@@ -166,7 +166,7 @@ const CATALOG: [Artifact; 22] = [
         size: 17651001568,
         hash: "179cfb99212709597eae5929112cfca677e1bbf566178b479ae1da0c4772874b",
         file: "gemma-4-31.gguf",
-        template: Template::Gemma,
+        template: Template::Gemma { thought: true },
     },
     Artifact {
         name: "Bielik 1.5B v3.0 Instruct",

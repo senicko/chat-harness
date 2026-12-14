@@ -20,8 +20,10 @@ pub(super) enum Template {
     Qwen {
         history: bool,
     },
-    /// Gemma 4 with reasoning off.
-    Gemma,
+    /// Gemma 4 with reasoning off. The 12B and larger models expect an empty thought block before the reply.
+    Gemma {
+        thought: bool,
+    },
 }
 
 pub(super) struct LlamaCli {
@@ -135,12 +137,13 @@ fn format_prompt(history: &[ChatMessage], template: Template) -> String {
             "assistant",
             "<think>\n\n</think>\n\n",
         ),
-        Template::Gemma => (
+        Template::Gemma { thought: true } => (
             "<|turn>",
             "<turn|>",
             "model",
             "<|channel>thought\n<channel|>",
         ),
+        Template::Gemma { thought: false } => ("<|turn>", "<turn|>", "model", ""),
     };
     let earlier = match template {
         Template::Qwen { history: true } => reply,
@@ -232,7 +235,7 @@ mod tests {
     #[test]
     fn gemma_prompt_uses_model_turns_and_an_empty_thought_channel() {
         assert_eq!(
-            format_prompt(&conversation(), Template::Gemma),
+            format_prompt(&conversation(), Template::Gemma { thought: true }),
             concat!(
                 "<|turn>system\nYou are a helpful assistant.<turn|>\n",
                 "<|turn>user\n4 + 8?<turn|>\n",
@@ -240,6 +243,10 @@ mod tests {
                 "<|turn>user\nRepeat <turn |> that answer.<turn|>\n",
                 "<|turn>model\n<|channel>thought\n<channel|>"
             )
+        );
+        assert!(
+            format_prompt(&conversation(), Template::Gemma { thought: false })
+                .ends_with("that answer.<turn|>\n<|turn>model\n")
         );
     }
 }
