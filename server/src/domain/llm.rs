@@ -1,13 +1,19 @@
 use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 
-/// Piece of a streamed assistant message.
+use super::tool::{ToolCall, ToolDefinition};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplyChunk {
-    /// Text the model writes while thinking, before and apart from its answer.
     Reasoning(String),
-    /// Text of the answer.
     Content(String),
+    End(RoundEnd),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoundEnd {
+    Answer,
+    Call(ToolCall),
 }
 
 pub type ReplyStream = BoxStream<'static, anyhow::Result<ReplyChunk>>;
@@ -24,10 +30,31 @@ pub struct ChatMessage {
     pub content: String,
 }
 
-/// Generates the next assistant message of a conversation.
+/// A complete assistant request and its correlated result within this turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolExchange {
+    pub preamble: String,
+    pub call: ToolCall,
+    pub result_json: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolChoice {
+    Auto,
+    None,
+}
+
+pub struct ModelRequest<'a> {
+    pub system_prompt: Option<&'a str>,
+    pub history: &'a [ChatMessage],
+    pub exchanges: &'a [ToolExchange],
+    pub tools: &'a [ToolDefinition],
+    pub choice: ToolChoice,
+}
+
 #[async_trait]
 pub trait LlmProvider: Send + Sync {
-    /// Streams the reasoning and content of the next assistant message of the conversation. Fails
-    /// if generation cannot start. Errors during generation are returned as stream items.
-    async fn stream_chat(&self, messages: &[ChatMessage]) -> anyhow::Result<ReplyStream>;
+    /// Streams one model round. A successful stream has exactly one terminal outcome.
+    /// Startup errors are returned directly and later failures arrive as stream items.
+    async fn stream_chat(&self, request: ModelRequest<'_>) -> anyhow::Result<ReplyStream>;
 }

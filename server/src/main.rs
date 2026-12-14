@@ -5,10 +5,14 @@ use tokio::signal;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use sse::{
-    application::chat_service::ChatService,
+    application::{
+        chat_service::ChatService, generation_coordinator::GenerationCoordinator,
+        tool_registry::ToolRegistry, turn_runner::TurnRunner,
+    },
     config::Config,
     http::{self, AppState},
     infrastructure::{
+        clock::GetTimeTool,
         llama::LlamaLlmProvider,
         postgres::{PostgresChatRepository, PostgresMessageRepository, connect_to_postgres},
         redis::{RedisMessageEventLog, connect_to_redis},
@@ -27,18 +31,25 @@ async fn main() -> anyhow::Result<()> {
         config.llm_model,
     ));
 
-    // infra
     let redis = connect_to_redis(&config.redis_url).await?;
     let postgres = connect_to_postgres(&config.database_url).await?;
 
-    // repositories
     let event_log = Arc::new(RedisMessageEventLog::new(redis));
     let chat_repository = Arc::new(PostgresChatRepository::new(postgres.clone()));
     let message_repository = Arc::new(PostgresMessageRepository::new(postgres));
 
-    // services
+    let clock = GetTimeTool::new(&config.default_time_zone, jiff::Timestamp::now)
+        .context("invalid DEFAULT_TIME_ZONE")?;
+    let registry = ToolRegistry::new(vec![Arc::new(clock)])?;
+    let runner = Arc::new(TurnRunner::new(llm_provider, registry));
+
+    let coordinator = Arc::new(GenerationCoordinator::new(
+        message_repository.clone(),
+        event_log.clone(),
+        runner,
+    ));
     let chat_service =
-        ChatService::new(chat_repository, message_repository, llm_provider, event_log);
+        ChatService::new(chat_repository, message_repository, coordinator, event_log);
 
     let interrupted = chat_service.fail_interrupted_replies().await?;
     if interrupted > 0 {
@@ -59,7 +70,7 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::debug!("listening on {addr}");
 
-    axum::serve(listener, http::router(state))
+    axum::serve(listener, http::router(state, config.cors_allowed_origins))
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("failed to serve")?;

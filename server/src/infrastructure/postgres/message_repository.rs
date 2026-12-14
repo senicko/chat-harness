@@ -1,13 +1,14 @@
 use anyhow::{Context, anyhow, ensure};
 use async_trait::async_trait;
-use sqlx::{FromRow, PgExecutor, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool, types::Json};
 
 use crate::domain::{
-    chat::{ChatId, InsertExchangeError, Message, MessageId, MessageRepository, MessageStatus},
+    chat::{
+        ChatId, Message, MessageId, MessagePart, MessageRepository, MessageStatus, ReplyOutcome,
+        SendNow, Submission,
+    },
     llm::Role,
 };
-
-const ONE_GENERATING_PER_CHAT_CONSTRAINT: &str = "messages_one_generating_per_chat_idx";
 
 pub struct PostgresMessageRepository {
     pool: PgPool,
@@ -21,11 +22,13 @@ impl PostgresMessageRepository {
 
 #[derive(FromRow)]
 struct MessageRow {
+    client_request_id: Option<uuid::Uuid>,
     id: MessageId,
     chat_id: ChatId,
     role: String,
     content: String,
     reasoning: String,
+    parts: Json<Vec<MessagePart>>,
     status: String,
 }
 
@@ -35,10 +38,12 @@ impl TryFrom<MessageRow> for Message {
     fn try_from(row: MessageRow) -> anyhow::Result<Self> {
         Ok(Self {
             id: row.id,
+            client_request_id: row.client_request_id,
             chat_id: row.chat_id,
             role: decode_role(&row.role)?,
             content: row.content,
             reasoning: row.reasoning,
+            parts: row.parts.0,
             status: decode_status(&row.status)?,
         })
     }
@@ -48,7 +53,7 @@ impl TryFrom<MessageRow> for Message {
 impl MessageRepository for PostgresMessageRepository {
     async fn find(&self, id: MessageId) -> anyhow::Result<Option<Message>> {
         let row = sqlx::query_as::<_, MessageRow>(
-            "SELECT id, chat_id, role, content, reasoning, status FROM messages WHERE id = $1",
+            "SELECT client_request_id, id, chat_id, role, content, reasoning, parts, status FROM messages WHERE id = $1",
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -58,12 +63,12 @@ impl MessageRepository for PostgresMessageRepository {
         row.map(Message::try_from).transpose()
     }
 
+    /// Lists messages in acceptance order.
     async fn list(&self, chat_id: ChatId) -> anyhow::Result<Vec<Message>> {
-        // Version 7 ids sort by creation time.
         let rows = sqlx::query_as::<_, MessageRow>(
-            "SELECT id, chat_id, role, content, reasoning, status FROM messages
+            "SELECT client_request_id, id, chat_id, role, content, reasoning, parts, status FROM messages
              WHERE chat_id = $1
-             ORDER BY id",
+             ORDER BY position",
         )
         .bind(chat_id)
         .fetch_all(&self.pool)
@@ -73,64 +78,146 @@ impl MessageRepository for PostgresMessageRepository {
         rows.into_iter().map(Message::try_from).collect()
     }
 
-    async fn insert_exchange(
-        &self,
-        prompt: &Message,
-        reply: &Message,
-    ) -> Result<(), InsertExchangeError> {
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .context("failed to begin transaction")?;
+    async fn submit(&self, prompt: &Message, candidate: MessageId) -> anyhow::Result<Submission> {
+        let chat_id = prompt.chat_id;
+        let mut tx = self.pool.begin().await?;
+        lock_chat(&mut tx, chat_id).await?;
 
-        for message in [prompt, reply] {
-            insert(&mut *transaction, message).await?;
+        if let Some(request_id) = prompt.client_request_id {
+            let existing = sqlx::query_as::<_, MessageRow>(
+                "SELECT client_request_id, id, chat_id, role, content, reasoning, parts, status
+                 FROM messages WHERE chat_id = $1 AND client_request_id = $2",
+            )
+            .bind(chat_id)
+            .bind(request_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            if let Some(row) = existing {
+                tx.commit().await?;
+                return Ok(Submission::Duplicate(row.try_into()?));
+            }
         }
 
-        transaction
-            .commit()
-            .await
-            .context("failed to commit exchange")?;
+        let row = sqlx::query_as::<_, MessageRow>(
+            "INSERT INTO messages (id, chat_id, client_request_id, role, content, status, position)
+             SELECT $1, $2, $3, 'user', $4, 'queued', COALESCE(MAX(position), 0) + 1
+             FROM messages WHERE chat_id = $2
+             RETURNING client_request_id, id, chat_id, role, content, reasoning, parts, status",
+        )
+        .bind(prompt.id)
+        .bind(chat_id)
+        .bind(prompt.client_request_id)
+        .bind(&prompt.content)
+        .fetch_one(&mut *tx)
+        .await?;
 
-        Ok(())
+        let result = if active_reply(&mut tx, chat_id).await?.is_some() {
+            Submission::Queued(row.try_into()?)
+        } else {
+            Submission::Started(
+                start_waiting(&mut tx, chat_id, candidate)
+                    .await?
+                    .context("missing prompt")?,
+            )
+        };
+
+        tx.commit().await?;
+        Ok(result)
     }
 
-    async fn complete(&self, id: MessageId, content: &str, reasoning: &str) -> anyhow::Result<()> {
+    async fn send_now(
+        &self,
+        chat_id: ChatId,
+        queued_id: MessageId,
+        expected: Option<MessageId>,
+        candidate: MessageId,
+    ) -> anyhow::Result<SendNow> {
+        let mut tx = self.pool.begin().await?;
+        lock_chat(&mut tx, chat_id).await?;
+
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE chat_id = $1 AND id = $2 AND status = 'queued')"
+        )
+        .bind(chat_id)
+        .bind(queued_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let decision = if !waiting || active_reply(&mut tx, chat_id).await? != expected {
+            SendNow::Stale
+        } else if let Some(id) = expected {
+            SendNow::Interrupt(id)
+        } else {
+            SendNow::Started(
+                start_waiting(&mut tx, chat_id, candidate)
+                    .await?
+                    .context("missing queue")?,
+            )
+        };
+
+        tx.commit().await?;
+        Ok(decision)
+    }
+
+    async fn finish_and_advance(
+        &self,
+        chat_id: ChatId,
+        id: MessageId,
+        parts: &[MessagePart],
+        outcome: ReplyOutcome,
+        candidate: MessageId,
+    ) -> anyhow::Result<Option<Message>> {
+        let mut tx = self.pool.begin().await?;
+        lock_chat(&mut tx, chat_id).await?;
+
+        let status = match outcome {
+            ReplyOutcome::Interrupted => "interrupted",
+            ReplyOutcome::Completed => "completed",
+            ReplyOutcome::Failed => "failed",
+        };
+
+        let mut content = String::new();
+        let mut reasoning = String::new();
+        for part in parts {
+            match part {
+                MessagePart::Text { text } => {
+                    content.push_str(text);
+                }
+                MessagePart::Reasoning { text } => {
+                    reasoning.push_str(text);
+                }
+                MessagePart::Tool(_) => {}
+            }
+        }
+
         let result = sqlx::query(
-            "UPDATE messages SET content = $2, reasoning = $3, status = 'completed'
-             WHERE id = $1 AND status = 'generating'",
+            "UPDATE messages SET content = $2, reasoning = $3, parts = $4, status = $5
+             WHERE id = $1 AND status = 'generating' AND chat_id = $6",
         )
         .bind(id)
         .bind(content)
         .bind(reasoning)
-        .execute(&self.pool)
+        .bind(Json(parts))
+        .bind(status)
+        .bind(chat_id)
+        .execute(&mut *tx)
         .await
-        .context("failed to complete message")?;
+        .context("failed to finish message")?;
 
         ensure!(
             result.rows_affected() == 1,
             "message {id} is not generating"
         );
 
-        Ok(())
-    }
+        let next = if outcome == ReplyOutcome::Failed {
+            None
+        } else {
+            start_waiting(&mut tx, chat_id, candidate).await?
+        };
 
-    async fn fail(&self, id: MessageId) -> anyhow::Result<()> {
-        let result = sqlx::query(
-            "UPDATE messages SET status = 'failed' WHERE id = $1 AND status = 'generating'",
-        )
-        .bind(id)
-        .execute(&self.pool)
-        .await
-        .context("failed to fail message")?;
-
-        ensure!(
-            result.rows_affected() == 1,
-            "message {id} is not generating"
-        );
-
-        Ok(())
+        tx.commit().await?;
+        Ok(next)
     }
 
     async fn fail_all_generating(&self) -> anyhow::Result<Vec<MessageId>> {
@@ -143,41 +230,51 @@ impl MessageRepository for PostgresMessageRepository {
     }
 }
 
-async fn insert(
-    executor: impl PgExecutor<'_>,
-    message: &Message,
-) -> Result<(), InsertExchangeError> {
-    let result = sqlx::query(
-        "INSERT INTO messages (id, chat_id, role, content, reasoning, status)
-         VALUES ($1, $2, $3, $4, $5, $6)",
-    )
-    .bind(message.id)
-    .bind(message.chat_id)
-    .bind(encode_role(message.role))
-    .bind(&message.content)
-    .bind(&message.reasoning)
-    .bind(encode_status(message.status))
-    .execute(executor)
-    .await;
-
-    match result {
-        Ok(_) => Ok(()),
-        Err(sqlx::Error::Database(error))
-            if error.constraint() == Some(ONE_GENERATING_PER_CHAT_CONSTRAINT) =>
-        {
-            Err(InsertExchangeError::ReplyInProgress)
-        }
-        Err(error) => Err(anyhow::Error::new(error)
-            .context("failed to insert message")
-            .into()),
-    }
+async fn lock_chat(db: &mut PgConnection, chat_id: ChatId) -> anyhow::Result<()> {
+    sqlx::query("SELECT id FROM chats WHERE id = $1 FOR UPDATE")
+        .bind(chat_id)
+        .fetch_one(db)
+        .await?;
+    Ok(())
 }
 
-fn encode_role(role: Role) -> &'static str {
-    match role {
-        Role::User => "user",
-        Role::Assistant => "assistant",
+async fn active_reply(db: &mut PgConnection, chat_id: ChatId) -> anyhow::Result<Option<MessageId>> {
+    Ok(
+        sqlx::query_scalar("SELECT id FROM messages WHERE chat_id = $1 AND status = 'generating'")
+            .bind(chat_id)
+            .fetch_optional(db)
+            .await?,
+    )
+}
+
+async fn start_waiting(
+    db: &mut PgConnection,
+    chat_id: ChatId,
+    candidate: MessageId,
+) -> anyhow::Result<Option<Message>> {
+    let claimed = sqlx::query(
+        "UPDATE messages SET status = 'completed' WHERE chat_id = $1 AND status = 'queued'",
+    )
+    .bind(chat_id)
+    .execute(&mut *db)
+    .await?;
+
+    if claimed.rows_affected() == 0 {
+        return Ok(None);
     }
+
+    let row = sqlx::query_as::<_, MessageRow>(
+        "INSERT INTO messages (id, chat_id, role, content, status, position)
+         SELECT $1, $2, 'assistant', '', 'generating', COALESCE(MAX(position), 0) + 1
+         FROM messages WHERE chat_id = $2
+         RETURNING client_request_id, id, chat_id, role, content, reasoning, parts, status",
+    )
+    .bind(candidate)
+    .bind(chat_id)
+    .fetch_one(db)
+    .await?;
+
+    Ok(Some(row.try_into()?))
 }
 
 fn decode_role(role: &str) -> anyhow::Result<Role> {
@@ -188,16 +285,10 @@ fn decode_role(role: &str) -> anyhow::Result<Role> {
     }
 }
 
-fn encode_status(status: MessageStatus) -> &'static str {
-    match status {
-        MessageStatus::Generating => "generating",
-        MessageStatus::Completed => "completed",
-        MessageStatus::Failed => "failed",
-    }
-}
-
 fn decode_status(status: &str) -> anyhow::Result<MessageStatus> {
     match status {
+        "queued" => Ok(MessageStatus::Queued),
+        "interrupted" => Ok(MessageStatus::Interrupted),
         "generating" => Ok(MessageStatus::Generating),
         "completed" => Ok(MessageStatus::Completed),
         "failed" => Ok(MessageStatus::Failed),

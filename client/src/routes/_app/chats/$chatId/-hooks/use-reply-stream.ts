@@ -6,17 +6,21 @@ import {
   type ChatId,
   type MessageId,
   type ReplyDelta,
+  type ToolActivity,
+  type MessagePart,
 } from "@/features/chats/api"
-import { chatKeys, messagesQueryOptions } from "@/features/chats/queries"
+import { chatKeys } from "@/features/chats/queries"
 
-export interface StreamedReply {
-  content: string
-  reasoning: string
-}
+import {
+  appendPart,
+  emptyReply,
+  type StreamedReply,
+} from "../-utils/reply-parts"
 
-const EMPTY_REPLY: StreamedReply = { content: "", reasoning: "" }
-
-/** Follows the event stream of a generating reply and returns what it streamed so far. */
+/**
+ * Reconstructs the ordered timeline from live or replayed events.
+ * Refreshes saved history on completion, failure or permanent disconnection.
+ */
 export function useReplyStream(
   chatId: ChatId,
   replyId: MessageId | undefined
@@ -31,54 +35,73 @@ export function useReplyStream(
       return
     }
 
-    const source = new EventSource(replyEventsUrl(chatId, replyId))
-    let reply = EMPTY_REPLY
+    let source: EventSource
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let attempts = 0
 
-    const refresh = () =>
-      Promise.all([
+    const refresh = () => {
+      return Promise.all([
         queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) }),
         queryClient.invalidateQueries({ queryKey: chatKeys.list }),
       ])
-
-    const append = (field: keyof StreamedReply) => (event: MessageEvent) => {
-      const { text } = JSON.parse(event.data as string) as ReplyDelta
-      reply = { ...reply, [field]: reply[field] + text }
-      setStreamed({ ...reply, replyId })
     }
 
-    source.addEventListener("reasoning", append("reasoning"))
-    source.addEventListener("delta", append("content"))
+    const connect = () => {
+      source = new EventSource(replyEventsUrl(chatId, replyId))
+      let reply = emptyReply
 
-    source.addEventListener("finished", () => {
-      source.close()
-      queryClient.setQueryData(
-        messagesQueryOptions(chatId).queryKey,
-        (messages) =>
-          messages?.map((message) =>
-            message.id === replyId
-              ? { ...message, ...reply, status: "completed" as const }
-              : message
-          )
-      )
-      void refresh()
-    })
+      const append = (part: MessagePart) => {
+        reply = appendPart(reply, part)
+        setStreamed({ ...reply, replyId })
+      }
 
-    source.addEventListener("failed", () => {
-      source.close()
-      void refresh()
-    })
+      const appendText = (type: "text" | "reasoning") => {
+        return (event: MessageEvent) => {
+          const { text } = JSON.parse(event.data as string) as ReplyDelta
+          append({ type, text })
+        }
+      }
 
-    // EventSource reconnects by itself unless the server rejected the stream.
-    source.addEventListener("error", () => {
-      if (source.readyState === EventSource.CLOSED) {
+      source.addEventListener("reasoning", appendText("reasoning"))
+      source.addEventListener("delta", appendText("text"))
+      source.addEventListener("tool", (event) => {
+        const { id, name, status, result } = JSON.parse(
+          event.data as string
+        ) as ToolActivity
+        append({ type: "tool", id, name, status, result })
+      })
+
+      const close = () => {
+        source.close()
         void refresh()
       }
-    })
+      source.addEventListener("finished", close)
+      source.addEventListener("failed", close)
+      source.addEventListener("interrupted", close)
 
-    return () => source.close()
+      source.addEventListener("error", () => {
+        if (source.readyState === EventSource.CLOSED) {
+          void refresh()
+          if (attempts < 4) {
+            retry = setTimeout(connect, 250 * 2 ** attempts)
+            attempts += 1
+          }
+        }
+      })
+    }
+
+    connect()
+    return () => {
+      clearTimeout(retry)
+      source.close()
+    }
   }, [chatId, replyId, queryClient])
 
   return streamed && streamed.replyId === replyId
-    ? { content: streamed.content, reasoning: streamed.reasoning }
-    : EMPTY_REPLY
+    ? {
+        parts: streamed.parts,
+        content: streamed.content,
+        reasoning: streamed.reasoning,
+      }
+    : emptyReply
 }

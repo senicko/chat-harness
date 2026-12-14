@@ -1,3 +1,4 @@
+mod completion;
 mod llm_provider;
 mod sse;
 
