@@ -51,8 +51,8 @@ impl From<ChatError> for ProblemDetails {
         match error {
             ChatError::ChatNotFound(id) => ProblemDetails::about_blank(StatusCode::NOT_FOUND)
                 .with_detail(format!("Chat {id} does not exist.")),
-            ChatError::ReplyInProgress => ProblemDetails::about_blank(StatusCode::CONFLICT)
-                .with_detail("A reply is still being generated in this chat."),
+            ChatError::RequestConflict => ProblemDetails::about_blank(StatusCode::CONFLICT)
+                .with_detail("Request ID already used for different content."),
             ChatError::MessageNotFound(id) => ProblemDetails::about_blank(StatusCode::NOT_FOUND)
                 .with_detail(format!("Message {id} does not exist or has expired.")),
             ChatError::Unexpected(e) => {

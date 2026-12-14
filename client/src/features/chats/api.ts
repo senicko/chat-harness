@@ -11,12 +11,13 @@ export interface Chat {
 }
 
 export type MessageRole = "user" | "assistant"
-export type MessageStatus = "generating" | "completed" | "failed"
+export type MessageStatus =
+  "queued" | "generating" | "completed" | "interrupted" | "failed"
 
 export interface ToolActivity {
   id: string
   name: string
-  status: "running" | "completed" | "failed"
+  status: "running" | "completed" | "interrupted" | "failed"
   /** Optional plain text supplied for the activity timeline. */
   result?: string
 }
@@ -27,6 +28,7 @@ export type MessagePart =
   | ({ type: "tool" } & ToolActivity)
 
 export interface Message {
+  clientRequestId?: string
   id: MessageId
   role: MessageRole
   content: string
@@ -59,11 +61,35 @@ export function listMessages(chatId: ChatId) {
   return requestJson<Message[]>("GET", `${chatUrl(chatId)}/messages`)
 }
 
-/** Sends a prompt and returns the reply, which starts out generating. */
-export function sendMessage(chatId: ChatId, content: string) {
-  return requestJson<Message>("POST", `${chatUrl(chatId)}/messages`, {
-    content,
-  })
+export interface Prompt {
+  content: string
+  clientRequestId: string
+}
+
+/** Retries a lost response once using the same prompt identity. */
+export async function sendMessage(chatId: ChatId, prompt: Prompt) {
+  const submit = () =>
+    requestJson<Message>("POST", `${chatUrl(chatId)}/messages`, prompt)
+  try {
+    return await submit()
+  } catch (error) {
+    if (!(error instanceof TypeError)) {
+      throw error
+    }
+    return submit()
+  }
+}
+
+export function sendNow(
+  chatId: ChatId,
+  queuedId: MessageId,
+  expectedReplyId: MessageId | null
+) {
+  return requestJson<{ action: "interruptRequested" | "stale" | "started" }>(
+    "POST",
+    `${chatUrl(chatId)}/messages/${encodeURIComponent(queuedId)}/send-now`,
+    { expectedReplyId }
+  )
 }
 
 /** Returns the URL of the ordered reply event stream. */

@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 
-import { sendMessage, type ChatId } from "@/features/chats/api"
-import { chatKeys } from "@/features/chats/queries"
+import { sendMessage, type ChatId, type Prompt } from "@/features/chats/api"
+import { chatKeys, messagesQueryOptions } from "@/features/chats/queries"
 
 import { restoreDraft } from "../../../-hooks/use-draft"
 
@@ -10,8 +10,22 @@ export function useSendMessage(chatId: ChatId) {
 
   return useMutation({
     mutationKey: chatKeys.send,
-    mutationFn: (content: string) => sendMessage(chatId, content),
-    onError: (_error, content) => restoreDraft(chatId, content),
+    mutationFn: (prompt: Prompt) => sendMessage(chatId, prompt),
+    onError: async (_error, prompt) => {
+      const messages = await queryClient
+        .fetchQuery({
+          ...messagesQueryOptions(chatId),
+          staleTime: 0,
+        })
+        .catch(() => undefined)
+      if (
+        !messages?.some(
+          (message) => message.clientRequestId === prompt.clientRequestId
+        )
+      ) {
+        restoreDraft(chatId, prompt.content)
+      }
+    },
     onSettled: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) }),

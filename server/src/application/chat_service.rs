@@ -1,15 +1,14 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use tracing::Instrument;
 
-use super::{reply_writer::ReplyWriter, turn_runner::TurnRunner};
+use super::generation_coordinator::GenerationCoordinator;
 use crate::domain::{
     chat::{
-        Chat, ChatId, ChatRepository, ChatSummary, InsertExchangeError, Message, MessageId,
-        MessageRepository, MessageStatus, ReplyOutcome,
+        Chat, ChatId, ChatRepository, ChatSummary, Message, MessageId, MessageRepository,
+        MessageStatus, SendNow, Submission,
     },
-    llm::{ChatMessage, Role},
+    llm::Role,
     message_event_log::{EntryId, MessageEvent, MessageEventLog, MessageEventStream},
 };
 
@@ -21,20 +20,11 @@ pub enum ChatError {
     #[error("message {0} not found")]
     MessageNotFound(MessageId),
 
-    #[error("chat already has a reply in progress")]
-    ReplyInProgress,
+    #[error("request id already used for a different message")]
+    RequestConflict,
 
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
-}
-
-impl From<InsertExchangeError> for ChatError {
-    fn from(error: InsertExchangeError) -> Self {
-        match error {
-            InsertExchangeError::ReplyInProgress => Self::ReplyInProgress,
-            InsertExchangeError::Unexpected(e) => Self::Unexpected(e),
-        }
-    }
 }
 
 /// Stores chats and generates replies in the background,
@@ -42,7 +32,7 @@ impl From<InsertExchangeError> for ChatError {
 pub struct ChatService {
     chat_repository: Arc<dyn ChatRepository>,
     message_repository: Arc<dyn MessageRepository>,
-    runner: Arc<TurnRunner>,
+    coordinator: Arc<GenerationCoordinator>,
     event_log: Arc<dyn MessageEventLog>,
 }
 
@@ -50,13 +40,13 @@ impl ChatService {
     pub fn new(
         chat_repository: Arc<dyn ChatRepository>,
         message_repository: Arc<dyn MessageRepository>,
-        runner: Arc<TurnRunner>,
+        coordinator: Arc<GenerationCoordinator>,
         event_log: Arc<dyn MessageEventLog>,
     ) -> Self {
         Self {
             chat_repository,
             message_repository,
-            runner,
+            coordinator,
             event_log,
         }
     }
@@ -82,74 +72,55 @@ impl ChatService {
         Ok(self.message_repository.list(chat_id).await?)
     }
 
-    /// Stores the exchange and returns the pending reply once its event stream exists.
-    pub async fn send(&self, chat_id: ChatId, content: String) -> Result<Message, ChatError> {
+    /// Accepts a prompt even when the previous reply is still generating.
+    pub async fn send(
+        &self,
+        chat_id: ChatId,
+        content: String,
+        client_request_id: Option<uuid::Uuid>,
+    ) -> Result<Submission, ChatError> {
         self.ensure_chat_exists(chat_id).await?;
-
-        let history = self.message_repository.list(chat_id).await?;
 
         let prompt = Message {
             id: MessageId::now_v7(),
+            client_request_id,
             chat_id,
             role: Role::User,
-            content,
+            content: content.clone(),
             reasoning: String::new(),
             parts: Vec::new(),
-            status: MessageStatus::Completed,
+            status: MessageStatus::Queued,
         };
 
-        let reply = Message {
-            id: MessageId::now_v7(),
-            chat_id,
-            role: Role::Assistant,
-            content: String::new(),
-            reasoning: String::new(),
-            parts: Vec::new(),
-            status: MessageStatus::Generating,
-        };
-
-        self.message_repository
-            .insert_exchange(&prompt, &reply)
-            .await?;
-
-        if let Err(e) = self
-            .event_log
-            .append(reply.id, &MessageEvent::Started)
+        let result = tokio::spawn(self.coordinator.clone().submit(prompt))
             .await
-        {
-            if let Err(e) = self
-                .message_repository
-                .finish(reply.id, &[], ReplyOutcome::Failed)
-                .await
-            {
-                tracing::error!(error = format!("{e:#}"), "failed to fail reply");
-            }
+            .context("submission task failed")??;
 
-            return Err(e.context("failed to start generation").into());
+        if let Submission::Duplicate(previous) = &result
+            && previous.content != content
+        {
+            return Err(ChatError::RequestConflict);
         }
 
-        let context = history
-            .into_iter()
-            .chain([prompt])
-            .filter(|message| message.status == MessageStatus::Completed)
-            .map(|message| ChatMessage {
-                role: message.role,
-                content: message.content,
-            })
-            .collect();
+        Ok(result)
+    }
 
-        tokio::spawn(
-            generate(
-                Arc::clone(&self.runner),
-                Arc::clone(&self.event_log),
-                Arc::clone(&self.message_repository),
-                reply.id,
-                context,
-            )
-            .instrument(tracing::info_span!("generation", message_id = %reply.id)),
-        );
+    /// Interrupts only the observed reply or resumes an idle queue.
+    pub async fn send_now(
+        &self,
+        chat_id: ChatId,
+        queued_id: MessageId,
+        expected: Option<MessageId>,
+    ) -> Result<SendNow, ChatError> {
+        self.ensure_chat_exists(chat_id).await?;
 
-        Ok(reply)
+        Ok(tokio::spawn(
+            self.coordinator
+                .clone()
+                .send_now(chat_id, queued_id, expected),
+        )
+        .await
+        .context("send now task failed")??)
     }
 
     pub async fn events(
@@ -191,46 +162,5 @@ impl ChatService {
             Some(_) => Ok(()),
             None => Err(ChatError::ChatNotFound(chat_id)),
         }
-    }
-}
-
-/// Persists the outcome of one turn before publishing its terminal event.
-async fn generate(
-    runner: Arc<TurnRunner>,
-    event_log: Arc<dyn MessageEventLog>,
-    message_repository: Arc<dyn MessageRepository>,
-    reply_id: MessageId,
-    context: Vec<ChatMessage>,
-) {
-    let mut writer = ReplyWriter::new(reply_id, event_log.as_ref());
-    let result = runner.run(context, &mut writer).await;
-
-    let outcome = if result.is_ok() {
-        ReplyOutcome::Completed
-    } else {
-        writer.fail_pending_tools();
-        ReplyOutcome::Failed
-    };
-
-    let stored = message_repository
-        .finish(reply_id, writer.parts(), outcome)
-        .await;
-
-    let event = match (&result, &stored) {
-        (Ok(_), Ok(())) => MessageEvent::Finished,
-        _ => MessageEvent::Failed,
-    };
-
-    if let Err(e) = stored {
-        tracing::error!(error = format!("{e:#}"), "failed to store reply");
-    }
-
-    if let Err(e) = event_log.append(reply_id, &event).await {
-        tracing::error!(error = format!("{e:#}"), "failed to close message stream");
-    }
-
-    match result {
-        Ok(_) => tracing::info!("generation finished"),
-        Err(e) => tracing::error!(error = format!("{e:#}"), "generation failed"),
     }
 }

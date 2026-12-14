@@ -21,8 +21,10 @@ pub struct ChatSummary {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageStatus {
+    Queued,
     Generating,
     Completed,
+    Interrupted,
     Failed,
 }
 
@@ -31,6 +33,7 @@ pub enum MessageStatus {
 pub enum ToolStatus {
     Running,
     Completed,
+    Interrupted,
     Failed,
 }
 
@@ -54,11 +57,13 @@ pub enum MessagePart {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyOutcome {
     Completed,
+    Interrupted,
     Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
+    pub client_request_id: Option<Uuid>,
     pub id: MessageId,
     pub chat_id: ChatId,
     pub role: Role,
@@ -70,13 +75,18 @@ pub struct Message {
     pub status: MessageStatus,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum InsertExchangeError {
-    #[error("chat already has a reply in progress")]
-    ReplyInProgress,
+#[derive(Debug)]
+pub enum Submission {
+    Started(Message),
+    Queued(Message),
+    Duplicate(Message),
+}
 
-    #[error(transparent)]
-    Unexpected(#[from] anyhow::Error),
+#[derive(Debug)]
+pub enum SendNow {
+    Interrupt(MessageId),
+    Started(Message),
+    Stale,
 }
 
 #[async_trait]
@@ -99,21 +109,27 @@ pub trait MessageRepository: Send + Sync {
     /// Lists the messages of a chat, oldest first.
     async fn list(&self, chat_id: ChatId) -> anyhow::Result<Vec<Message>>;
 
-    /// Inserts a user message and the assistant reply to it atomically. Fails with ReplyInProgress
-    /// if the chat already has a reply generating.
-    async fn insert_exchange(
-        &self,
-        prompt: &Message,
-        reply: &Message,
-    ) -> Result<(), InsertExchangeError>;
+    /// Saves the prompt once and starts a reply if the chat is idle.
+    async fn submit(&self, prompt: &Message, candidate: MessageId) -> anyhow::Result<Submission>;
 
-    /// Stores ordered parts and final status atomically. Rejects an already closed reply.
-    async fn finish(
+    /// Checks the targeted reply or starts a waiting batch in an idle chat.
+    async fn send_now(
         &self,
+        chat_id: ChatId,
+        queued_id: MessageId,
+        expected: Option<MessageId>,
+        candidate: MessageId,
+    ) -> anyhow::Result<SendNow>;
+
+    /// Finalizes one active reply and atomically claims waiting prompts unless it failed.
+    async fn finish_and_advance(
+        &self,
+        chat_id: ChatId,
         id: MessageId,
         parts: &[MessagePart],
         outcome: ReplyOutcome,
-    ) -> anyhow::Result<()>;
+        candidate: MessageId,
+    ) -> anyhow::Result<Option<Message>>;
 
     /// Marks every generating reply as failed and returns their ids. Run at startup to release
     /// replies interrupted by a restart.

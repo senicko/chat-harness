@@ -24,9 +24,11 @@ export function ToolActivityRow({ name, status, result }: ToolActivity) {
 
   const title = running
     ? `Using ${label}…`
-    : failed
-      ? `Failed to use ${label}`
-      : `Used ${label}`
+    : status === "interrupted"
+      ? `Interrupted ${label}`
+      : failed
+        ? `Failed to use ${label}`
+        : `Used ${label}`
 
   return (
     <div

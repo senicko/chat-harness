@@ -1,11 +1,13 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use serde_json::json;
 use sse::{
     application::{
-        reply_writer::ReplyWriter, tool_registry::ToolRegistry, turn_runner::TurnRunner,
+        reply_writer::ReplyWriter,
+        tool_registry::ToolRegistry,
+        turn_runner::{Interrupted, TurnRunner},
     },
     domain::{
         chat::{MessageId, ToolActivity, ToolStatus},
@@ -101,7 +103,8 @@ async fn run(rounds: Vec<Vec<ReplyChunk>>) -> Run {
         content: "What time is it?".into(),
     }];
 
-    let result = runner.run(history, &mut writer).await;
+    let (_tx, mut stop) = tokio::sync::watch::channel(false);
+    let result = runner.run(history, &mut writer, &mut stop).await;
 
     Run {
         result,
@@ -232,4 +235,56 @@ async fn budget_forces_a_final_answer_and_rejects_another_call() {
     assert!(turn.result.is_err());
     assert_eq!(turn.requests[3].0, ToolChoice::None);
     assert_eq!(turn.events.len(), 6);
+}
+
+struct WaitingProvider {
+    before_headers: bool,
+    waiting: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl LlmProvider for WaitingProvider {
+    async fn stream_chat(&self, _: ModelRequest<'_>) -> anyhow::Result<ReplyStream> {
+        if self.before_headers {
+            self.waiting.notify_one();
+            return std::future::pending().await;
+        }
+
+        let waiting = self.waiting.clone();
+        let stream = stream::once(async { Ok(ReplyChunk::Content("partial".into())) }).chain(
+            stream::once(async move {
+                waiting.notify_one();
+                std::future::pending().await
+            }),
+        );
+        Ok(Box::pin(stream))
+    }
+}
+
+#[tokio::test]
+async fn interruption_wakes_both_provider_startup_and_a_stalled_stream() {
+    for before_headers in [true, false] {
+        let waiting = Arc::new(tokio::sync::Notify::new());
+        let provider = WaitingProvider {
+            before_headers,
+            waiting: waiting.clone(),
+        };
+        let runner = TurnRunner::new(Arc::new(provider), ToolRegistry::default());
+        let log = Log::default();
+        let mut writer = ReplyWriter::new(MessageId::now_v7(), &log);
+        let (sender, mut stop) = tokio::sync::watch::channel(false);
+
+        let error = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let (result, _) = tokio::join!(runner.run(Vec::new(), &mut writer, &mut stop), async {
+                waiting.notified().await;
+                sender.send(true).unwrap();
+            });
+            result.unwrap_err()
+        })
+        .await
+        .unwrap();
+
+        assert!(error.is::<Interrupted>());
+        assert_eq!(writer.parts().is_empty(), before_headers);
+    }
 }

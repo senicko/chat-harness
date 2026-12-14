@@ -70,13 +70,13 @@ impl<'a> ReplyWriter<'a> {
         &self.parts
     }
 
-    /// Marks unfinished operations as failed when generation is interrupted.
-    pub(super) fn fail_pending_tools(&mut self) {
+    /// Closes only operations still running at the end of the turn.
+    pub(super) fn close_pending_tools(&mut self, status: ToolStatus) {
         for part in &mut self.parts {
             if let MessagePart::Tool(activity) = part
                 && activity.status == ToolStatus::Running
             {
-                activity.status = ToolStatus::Failed;
+                activity.status = status;
             }
         }
     }

@@ -36,6 +36,8 @@ pub trait Tool: Send + Sync {
     fn definition(&self) -> &ToolDefinition;
 
     /// Validates the input and returns a model observation with optional public output.
+    /// The caller can drop this future on interruption or timeout.
+    /// Keep cancellable work scoped to the future.
     async fn execute(&self, arguments: Map<String, Value>) -> Result<ToolOutput, ToolError>;
 }
 

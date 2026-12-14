@@ -1,6 +1,7 @@
 import { CircleAlertIcon } from "lucide-react"
 
 import { Markdown } from "@/components/markdown"
+import { Button } from "@/components/ui/button"
 import type { Message } from "@/features/chats/api"
 
 import { visibleParts } from "../-utils/reply-parts"
@@ -11,9 +12,19 @@ interface MessageListProps {
   messages: Message[]
   /** A prompt that is being sent and has no message yet. */
   pendingPrompt?: string
+  queue?: {
+    id: string
+    count: number
+    disabled: boolean
+    sendNow: () => void
+  }
 }
 
-export function MessageList({ messages, pendingPrompt }: MessageListProps) {
+export function MessageList({
+  messages,
+  pendingPrompt,
+  queue,
+}: MessageListProps) {
   const generating = messages.some((message) => message.status === "generating")
 
   return (
@@ -29,6 +40,28 @@ export function MessageList({ messages, pendingPrompt }: MessageListProps) {
             <UserMessage content={message.content} />
           ) : (
             <AssistantMessage message={message} />
+          )}
+          {queue?.id === message.id && (
+            <div className="mt-1 flex items-center justify-end gap-1 text-xs text-muted-foreground">
+              <span role="status">
+                {queue.count === 1 ? "Queued" : `${queue.count} queued`}
+                {!generating && " · Paused"}
+              </span>
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={queue.disabled}
+                onClick={queue.sendNow}
+                className="text-foreground"
+                title={
+                  generating
+                    ? "Interrupt this reply and send all queued messages"
+                    : "Send all queued messages"
+                }
+              >
+                Send now
+              </Button>
+            </div>
           )}
         </li>
       ))}
@@ -79,6 +112,9 @@ function AssistantMessage({ message }: { message: Message }) {
         }
       })}
       {waiting && <Thoughts reasoning="" thinking />}
+      {message.status === "interrupted" && (
+        <p className="text-sm text-muted-foreground">Interrupted</p>
+      )}
       {message.status === "failed" && (
         <p className="flex items-center gap-2 text-sm text-destructive">
           <CircleAlertIcon className="size-4" />

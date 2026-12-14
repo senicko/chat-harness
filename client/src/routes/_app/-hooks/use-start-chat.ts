@@ -14,7 +14,10 @@ export function useStartChat() {
     mutationKey: chatKeys.send,
     mutationFn: async (prompt: string) => {
       const chat = await createChat(chatTitle(prompt))
-      await sendMessage(chat.id, prompt)
+      await sendMessage(chat.id, {
+        content: prompt,
+        clientRequestId: crypto.randomUUID(),
+      })
 
       return chat
     },

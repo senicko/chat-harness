@@ -11,14 +11,17 @@ use axum::{
         IntoResponse,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::get,
+    routing::{get, post},
 };
 use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::domain::{
-    chat::{Chat, ChatId, ChatSummary, Message, MessageId, MessagePart, MessageStatus},
+    chat::{
+        Chat, ChatId, ChatSummary, Message, MessageId, MessagePart, MessageStatus, SendNow,
+        Submission,
+    },
     llm::Role,
     message_event_log::{EntryId, MessageEvent},
 };
@@ -36,6 +39,10 @@ pub fn router() -> Router<AppState> {
             "/{chat_id}/messages/{message_id}/events",
             get(message_events_handler),
         )
+        .route(
+            "/{chat_id}/messages/{queued_id}/send-now",
+            post(send_now_handler),
+        )
 }
 
 #[derive(Deserialize)]
@@ -44,8 +51,16 @@ struct CreateChatRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SendMessageRequest {
     content: String,
+    client_request_id: Option<uuid::Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendNowRequest {
+    expected_reply_id: Option<MessageId>,
 }
 
 #[derive(Serialize)]
@@ -76,6 +91,8 @@ impl From<ChatSummary> for ChatDto {
 
 #[derive(Serialize)]
 struct MessageDto {
+    #[serde(rename = "clientRequestId", skip_serializing_if = "Option::is_none")]
+    client_request_id: Option<uuid::Uuid>,
     id: MessageId,
     role: RoleDto,
     content: String,
@@ -94,6 +111,8 @@ enum RoleDto {
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
 enum StatusDto {
+    Queued,
+    Interrupted,
     Generating,
     Completed,
     Failed,
@@ -107,6 +126,8 @@ impl From<Message> for MessageDto {
         };
 
         let status = match message.status {
+            MessageStatus::Queued => StatusDto::Queued,
+            MessageStatus::Interrupted => StatusDto::Interrupted,
             MessageStatus::Generating => StatusDto::Generating,
             MessageStatus::Completed => StatusDto::Completed,
             MessageStatus::Failed => StatusDto::Failed,
@@ -114,6 +135,7 @@ impl From<Message> for MessageDto {
 
         Self {
             id: message.id,
+            client_request_id: message.client_request_id,
             role,
             content: message.content,
             reasoning: message.reasoning,
@@ -158,9 +180,38 @@ async fn send_message_handler(
 ) -> Result<impl IntoResponse, ProblemDetails> {
     let Path(chat_id) = path?;
     let Json(req) = body?;
-    let reply = state.chat_service.send(chat_id, req.content).await?;
+    let result = state
+        .chat_service
+        .send(chat_id, req.content, req.client_request_id)
+        .await?;
+    let (status, message) = match result {
+        Submission::Started(message) | Submission::Queued(message) => {
+            (StatusCode::ACCEPTED, message)
+        }
+        Submission::Duplicate(message) => (StatusCode::OK, message),
+    };
 
-    Ok((StatusCode::ACCEPTED, Json(MessageDto::from(reply))))
+    Ok((status, Json(MessageDto::from(message))))
+}
+
+async fn send_now_handler(
+    State(state): State<AppState>,
+    path: Result<Path<(ChatId, MessageId)>, PathRejection>,
+    body: Result<Json<SendNowRequest>, JsonRejection>,
+) -> Result<impl IntoResponse, ProblemDetails> {
+    let Path((chat_id, queued_id)) = path?;
+    let Json(req) = body?;
+    let result = state
+        .chat_service
+        .send_now(chat_id, queued_id, req.expected_reply_id)
+        .await?;
+    let (status, action) = match result {
+        SendNow::Interrupt(_) => (StatusCode::ACCEPTED, "interruptRequested"),
+        SendNow::Started(_) => (StatusCode::ACCEPTED, "started"),
+        SendNow::Stale => (StatusCode::OK, "stale"),
+    };
+
+    Ok((status, Json(json!({ "action": action }))))
 }
 
 async fn message_events_handler(
@@ -199,6 +250,7 @@ fn to_sse(entry_id: EntryId, event: MessageEvent) -> Event {
         MessageEvent::Reasoning(text) => ("reasoning", json!({ "text": text })),
         MessageEvent::Delta(text) => ("delta", json!({ "text": text })),
         MessageEvent::Tool(activity) => ("tool", json!(activity)),
+        MessageEvent::Interrupted => ("interrupted", json!({})),
         MessageEvent::Finished => ("finished", json!({})),
         MessageEvent::Failed => ("failed", json!({})),
     };

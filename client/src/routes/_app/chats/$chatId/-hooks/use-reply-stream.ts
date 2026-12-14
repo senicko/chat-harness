@@ -9,7 +9,7 @@ import {
   type ToolActivity,
   type MessagePart,
 } from "@/features/chats/api"
-import { chatKeys, messagesQueryOptions } from "@/features/chats/queries"
+import { chatKeys } from "@/features/chats/queries"
 
 import {
   appendPart,
@@ -35,8 +35,9 @@ export function useReplyStream(
       return
     }
 
-    const source = new EventSource(replyEventsUrl(chatId, replyId))
-    let reply = emptyReply
+    let source: EventSource
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let attempts = 0
 
     const refresh = () => {
       return Promise.all([
@@ -45,58 +46,53 @@ export function useReplyStream(
       ])
     }
 
-    const append = (part: MessagePart) => {
-      reply = appendPart(reply, part)
-      setStreamed({ ...reply, replyId })
-    }
+    const connect = () => {
+      source = new EventSource(replyEventsUrl(chatId, replyId))
+      let reply = emptyReply
 
-    const appendText = (type: "text" | "reasoning") => {
-      return (event: MessageEvent) => {
-        const { text } = JSON.parse(event.data as string) as ReplyDelta
-        append({ type, text })
+      const append = (part: MessagePart) => {
+        reply = appendPart(reply, part)
+        setStreamed({ ...reply, replyId })
       }
-    }
 
-    source.addEventListener("reasoning", appendText("reasoning"))
-    source.addEventListener("delta", appendText("text"))
-    source.addEventListener("tool", (event) => {
-      const { id, name, status, result } = JSON.parse(
-        event.data as string
-      ) as ToolActivity
-      append({ type: "tool", id, name, status, result })
-    })
-
-    source.addEventListener("finished", () => {
-      source.close()
-
-      queryClient.setQueryData(
-        messagesQueryOptions(chatId).queryKey,
-        (messages) => {
-          return messages?.map((message) => {
-            if (message.id !== replyId) {
-              return message
-            }
-
-            return { ...message, ...reply, status: "completed" as const }
-          })
+      const appendText = (type: "text" | "reasoning") => {
+        return (event: MessageEvent) => {
+          const { text } = JSON.parse(event.data as string) as ReplyDelta
+          append({ type, text })
         }
-      )
+      }
 
-      void refresh()
-    })
+      source.addEventListener("reasoning", appendText("reasoning"))
+      source.addEventListener("delta", appendText("text"))
+      source.addEventListener("tool", (event) => {
+        const { id, name, status, result } = JSON.parse(
+          event.data as string
+        ) as ToolActivity
+        append({ type: "tool", id, name, status, result })
+      })
 
-    source.addEventListener("failed", () => {
-      source.close()
-      void refresh()
-    })
-
-    source.addEventListener("error", () => {
-      if (source.readyState === EventSource.CLOSED) {
+      const close = () => {
+        source.close()
         void refresh()
       }
-    })
+      source.addEventListener("finished", close)
+      source.addEventListener("failed", close)
+      source.addEventListener("interrupted", close)
 
+      source.addEventListener("error", () => {
+        if (source.readyState === EventSource.CLOSED) {
+          void refresh()
+          if (attempts < 4) {
+            retry = setTimeout(connect, 250 * 2 ** attempts)
+            attempts += 1
+          }
+        }
+      })
+    }
+
+    connect()
     return () => {
+      clearTimeout(retry)
       source.close()
     }
   }, [chatId, replyId, queryClient])

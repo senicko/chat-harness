@@ -24,6 +24,8 @@ import {
 import { MessageList } from "./-components/message-list"
 import { useReplyStream } from "./-hooks/use-reply-stream"
 import { useSendMessage } from "./-hooks/use-send-message"
+import { useSendNow } from "./-hooks/use-send-now"
+import { messageQueue } from "./-utils/message-queue"
 
 export const Route = createFileRoute("/_app/chats/$chatId")({
   loader: async ({ context: { queryClient }, params: { chatId } }) => {
@@ -79,6 +81,7 @@ function Conversation({ chatId }: { chatId: ChatId }) {
   const title = useChatTitle(chatId)
   const history = useQuery(messagesQueryOptions(chatId))
   const send = useSendMessage(chatId)
+  const sendNow = useSendNow(chatId)
   const {
     ref: scrollRef,
     atBottom,
@@ -88,8 +91,10 @@ function Conversation({ chatId }: { chatId: ChatId }) {
 
   const messages = history.data ?? []
   const historyFailed = history.isError
-  const last = messages.at(-1)
-  const reply = last?.status === "generating" ? last : undefined
+  const { reply, anchor, count, pendingPrompt } = messageQueue(
+    messages,
+    send.isPending ? send.variables : undefined
+  )
   const streamed = useReplyStream(chatId, reply?.id)
 
   const shownMessages = reply
@@ -102,20 +107,21 @@ function Conversation({ chatId }: { chatId: ChatId }) {
     const content = draft.trim()
     setDraft("")
     scrollToBottom()
-    send.mutate(content)
+    send.mutate({ content, clientRequestId: crypto.randomUUID() })
   }
 
   const reload = () => {
     send.reset()
+    sendNow.reset()
     void Promise.all([
       queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) }),
       queryClient.invalidateQueries({ queryKey: chatKeys.list }),
     ])
   }
 
-  const generating = send.isPending || reply !== undefined
+  const generating = reply !== undefined
   const jumpToLatest = () => scrollToBottom({ animated: true })
-  const error = historyFailed ? history.error : send.error
+  const error = historyFailed ? history.error : (send.error ?? sendNow.error)
 
   return (
     <div className="relative min-h-0 flex-1">
@@ -125,7 +131,19 @@ function Conversation({ chatId }: { chatId: ChatId }) {
       >
         <MessageList
           messages={shownMessages}
-          pendingPrompt={send.isPending ? send.variables : undefined}
+          pendingPrompt={pendingPrompt}
+          queue={
+            anchor && {
+              id: anchor.id,
+              count,
+              disabled: sendNow.isPending || send.isPending || historyFailed,
+              sendNow: () =>
+                sendNow.mutate({
+                  queuedId: anchor.id,
+                  expectedReplyId: reply?.id ?? null,
+                }),
+            }
+          }
         />
       </div>
       <PageHeader
@@ -155,7 +173,7 @@ function Conversation({ chatId }: { chatId: ChatId }) {
           value={draft}
           onValueChange={setDraft}
           onSubmit={submit}
-          busy={generating}
+          busy={send.isPending}
           disabled={historyFailed}
           autoFocus
           className="bg-background/70 backdrop-blur-md"

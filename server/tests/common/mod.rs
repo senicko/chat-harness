@@ -8,12 +8,13 @@ use axum::{
 };
 use sse::{
     application::{
-        chat_service::ChatService, tool_registry::ToolRegistry, turn_runner::TurnRunner,
+        chat_service::ChatService, generation_coordinator::GenerationCoordinator,
+        tool_registry::ToolRegistry, turn_runner::TurnRunner,
     },
     domain::{
         chat::{
-            Chat, ChatId, ChatRepository, ChatSummary, InsertExchangeError, Message, MessageId,
-            MessagePart, MessageRepository, ReplyOutcome,
+            Chat, ChatId, ChatRepository, ChatSummary, Message, MessageId, MessagePart,
+            MessageRepository, ReplyOutcome, SendNow, Submission,
         },
         llm::{LlmProvider, ModelRequest, ReplyStream},
         message_event_log::{EntryId, MessageEvent, MessageEventLog, MessageEventStream},
@@ -36,9 +37,13 @@ pub fn app() -> Router {
             chat_service: Arc::new(ChatService::new(
                 Arc::new(EmptyChatRepository),
                 Arc::new(UnusedMessageRepository),
-                Arc::new(TurnRunner::new(
-                    Arc::new(UnusedLlmProvider),
-                    ToolRegistry::default(),
+                Arc::new(GenerationCoordinator::new(
+                    Arc::new(UnusedMessageRepository),
+                    Arc::new(EmptyEventLog),
+                    Arc::new(TurnRunner::new(
+                        Arc::new(UnusedLlmProvider),
+                        ToolRegistry::default(),
+                    )),
                 )),
                 Arc::new(EmptyEventLog),
             )),
@@ -138,11 +143,28 @@ impl MessageRepository for UnusedMessageRepository {
         unimplemented!()
     }
 
-    async fn insert_exchange(&self, _: &Message, _: &Message) -> Result<(), InsertExchangeError> {
+    async fn submit(&self, _: &Message, _: MessageId) -> anyhow::Result<Submission> {
         unimplemented!()
     }
 
-    async fn finish(&self, _: MessageId, _: &[MessagePart], _: ReplyOutcome) -> anyhow::Result<()> {
+    async fn send_now(
+        &self,
+        _: ChatId,
+        _: MessageId,
+        _: Option<MessageId>,
+        _: MessageId,
+    ) -> anyhow::Result<SendNow> {
+        unimplemented!()
+    }
+
+    async fn finish_and_advance(
+        &self,
+        _: ChatId,
+        _: MessageId,
+        _: &[MessagePart],
+        _: ReplyOutcome,
+        _: MessageId,
+    ) -> anyhow::Result<Option<Message>> {
         unimplemented!()
     }
 

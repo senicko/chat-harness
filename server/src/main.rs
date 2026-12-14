@@ -6,7 +6,8 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use sse::{
     application::{
-        chat_service::ChatService, tool_registry::ToolRegistry, turn_runner::TurnRunner,
+        chat_service::ChatService, generation_coordinator::GenerationCoordinator,
+        tool_registry::ToolRegistry, turn_runner::TurnRunner,
     },
     config::Config,
     http::{self, AppState},
@@ -42,7 +43,13 @@ async fn main() -> anyhow::Result<()> {
     let registry = ToolRegistry::new(vec![Arc::new(clock)])?;
     let runner = Arc::new(TurnRunner::new(llm_provider, registry));
 
-    let chat_service = ChatService::new(chat_repository, message_repository, runner, event_log);
+    let coordinator = Arc::new(GenerationCoordinator::new(
+        message_repository.clone(),
+        event_log.clone(),
+        runner,
+    ));
+    let chat_service =
+        ChatService::new(chat_repository, message_repository, coordinator, event_log);
 
     let interrupted = chat_service.fail_interrupted_replies().await?;
     if interrupted > 0 {

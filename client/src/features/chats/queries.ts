@@ -9,6 +9,7 @@ export const chatKeys = {
   messages: (chatId: ChatId) => ["chats", "messages", chatId] as const,
   /** Mutation key of every request that sends a prompt. */
   send: ["chats", "send"] as const,
+  sendNow: ["chats", "send-now"] as const,
 }
 
 export function chatsQueryOptions() {
@@ -26,5 +27,9 @@ export function messagesQueryOptions(chatId: ChatId) {
   return queryOptions({
     queryKey: chatKeys.messages(chatId),
     queryFn: () => listMessages(chatId),
+    refetchInterval: (query) =>
+      query.state.data?.some((message) => message.status === "generating")
+        ? GENERATING_POLL_INTERVAL_MS
+        : false,
   })
 }

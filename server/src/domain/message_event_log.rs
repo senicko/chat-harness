@@ -15,13 +15,14 @@ pub enum MessageEvent {
     Delta(String),
     Tool(ToolActivity),
     Finished,
+    Interrupted,
     Failed,
 }
 
 impl MessageEvent {
     /// No events follow a terminal event.
     pub fn is_terminal(&self) -> bool {
-        matches!(self, Self::Finished | Self::Failed)
+        matches!(self, Self::Finished | Self::Interrupted | Self::Failed)
     }
 }
 

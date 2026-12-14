@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::{Context, ensure};
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
-use tokio::time::timeout;
+use tokio::{sync::watch, time::timeout};
 
 use super::{reply_writer::ReplyWriter, tool_registry::ToolRegistry};
 use crate::domain::{
@@ -25,6 +25,24 @@ const MAX_RESULT_BYTES: usize = 4096;
 const TURN_TIMEOUT: Duration = Duration::from_secs(180);
 const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(Debug, thiserror::Error)]
+#[error("turn interrupted")]
+pub struct Interrupted;
+
+async fn interruptible<T>(
+    stop: &mut watch::Receiver<bool>,
+    work: impl Future<Output = T>,
+) -> anyhow::Result<T> {
+    tokio::select! {
+        biased;
+        signal = stop.wait_for(|requested| *requested) => {
+            drop(signal.context("stop channel closed")?);
+            Err(Interrupted.into())
+        }
+        value = work => Ok(value),
+    }
+}
+
 pub struct TurnRunner {
     provider: Arc<dyn LlmProvider>,
     registry: ToolRegistry,
@@ -37,13 +55,14 @@ impl TurnRunner {
     }
 
     /// Streams a single assistant reply across model rounds within the turn deadline.
-    /// Fails if the model cannot produce a complete answer within the call budget.
+    /// Returns Interrupted when the stop signal wins a provider or tool wait.
     pub async fn run(
         &self,
         history: Vec<ChatMessage>,
         writer: &mut ReplyWriter<'_>,
+        stop: &mut watch::Receiver<bool>,
     ) -> anyhow::Result<()> {
-        timeout(TURN_TIMEOUT, self.run_turn(&history, writer))
+        timeout(TURN_TIMEOUT, self.run_turn(&history, writer, stop))
             .await
             .context("turn timed out")?
     }
@@ -53,6 +72,7 @@ impl TurnRunner {
         &self,
         history: &[ChatMessage],
         writer: &mut ReplyWriter<'_>,
+        stop: &mut watch::Receiver<bool>,
     ) -> anyhow::Result<()> {
         let tools = self.registry.definitions();
         let mut exchanges: Vec<ToolExchange> = Vec::new();
@@ -71,7 +91,7 @@ impl TurnRunner {
                 },
             };
 
-            let (end, content) = self.read_round(request, writer).await?;
+            let (end, content) = self.read_round(request, writer, stop).await?;
 
             match end {
                 RoundEnd::Answer => {
@@ -88,7 +108,7 @@ impl TurnRunner {
                         "invalid or repeated tool call id"
                     );
 
-                    let (result_json, success) = self.invoke(&call, writer).await?;
+                    let (result_json, success) = self.invoke(&call, writer, stop).await?;
                     exchanges.push(ToolExchange {
                         preamble: content,
                         call,
@@ -106,12 +126,13 @@ impl TurnRunner {
         &self,
         request: ModelRequest<'_>,
         writer: &mut ReplyWriter<'_>,
+        stop: &mut watch::Receiver<bool>,
     ) -> anyhow::Result<(RoundEnd, String)> {
-        let mut stream = self.provider.stream_chat(request).await?;
+        let mut stream = interruptible(stop, self.provider.stream_chat(request)).await??;
         let mut content = String::new();
         let mut end = None;
 
-        while let Some(chunk) = stream.next().await {
+        while let Some(chunk) = interruptible(stop, stream.next()).await? {
             ensure!(end.is_none(), "data after round end");
 
             match chunk? {
@@ -136,6 +157,7 @@ impl TurnRunner {
         &self,
         call: &ToolCall,
         writer: &mut ReplyWriter<'_>,
+        stop: &mut watch::Receiver<bool>,
     ) -> anyhow::Result<(String, bool)> {
         let tool = self.registry.get(&call.name).context("unregistered tool")?;
         ensure!(
@@ -153,10 +175,14 @@ impl TurnRunner {
                 result,
             })
         };
+        if *stop.borrow() {
+            return Err(Interrupted.into());
+        }
+
         writer.emit(event(ToolStatus::Running, None)).await?;
 
-        let outcome = timeout(TOOL_TIMEOUT, tool.execute(arguments))
-            .await
+        let outcome = interruptible(stop, timeout(TOOL_TIMEOUT, tool.execute(arguments)))
+            .await?
             .unwrap_or(Err(ToolError::Unavailable));
         let (status, result, display) = match outcome {
             Ok(output) => (ToolStatus::Completed, output.observation, output.display),

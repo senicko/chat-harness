@@ -144,6 +144,7 @@ fn encode_stream_event(event: &MessageEvent) -> Vec<(&'static str, &str)> {
             let status = match activity.status {
                 ToolStatus::Running => "running",
                 ToolStatus::Completed => "completed",
+                ToolStatus::Interrupted => "interrupted",
                 ToolStatus::Failed => "failed",
             };
 
@@ -160,6 +161,7 @@ fn encode_stream_event(event: &MessageEvent) -> Vec<(&'static str, &str)> {
 
             fields
         }
+        MessageEvent::Interrupted => vec![("type", "interrupted")],
         MessageEvent::Finished => vec![("type", "finished")],
         MessageEvent::Failed => vec![("type", "failed")],
     }
@@ -187,12 +189,14 @@ fn decode_stream_event(entry: &StreamId) -> anyhow::Result<MessageEvent> {
                 status: match status.as_str() {
                     "running" => ToolStatus::Running,
                     "completed" => ToolStatus::Completed,
+                    "interrupted" => ToolStatus::Interrupted,
                     "failed" => ToolStatus::Failed,
                     _ => return Err(anyhow!("invalid tool status")),
                 },
             }))
         }
         "finished" => Ok(MessageEvent::Finished),
+        "interrupted" => Ok(MessageEvent::Interrupted),
         "failed" => Ok(MessageEvent::Failed),
         other => Err(anyhow!("unknown stream entry type: {other}")),
     }
