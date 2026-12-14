@@ -4,8 +4,8 @@ use sqlx::{FromRow, PgConnection, PgPool, types::Json};
 
 use crate::domain::{
     chat::{
-        ChatId, Message, MessageId, MessagePart, MessageRepository, MessageStatus, ReplyOutcome,
-        SendNow, Submission,
+        ChatId, Message, MessageId, MessagePart, MessageRepository, MessageStatus, QueueAction,
+        ReplyOutcome, SendNow, Submission,
     },
     llm::Role,
 };
@@ -172,7 +172,7 @@ impl MessageRepository for PostgresMessageRepository {
         lock_chat(&mut tx, chat_id).await?;
 
         let status = match outcome {
-            ReplyOutcome::Interrupted => "interrupted",
+            ReplyOutcome::Interrupted(_) => "interrupted",
             ReplyOutcome::Completed => "completed",
             ReplyOutcome::Failed => "failed",
         };
@@ -210,10 +210,11 @@ impl MessageRepository for PostgresMessageRepository {
             "message {id} is not generating"
         );
 
-        let next = if outcome == ReplyOutcome::Failed {
-            None
-        } else {
-            start_waiting(&mut tx, chat_id, candidate).await?
+        let next = match outcome {
+            ReplyOutcome::Completed | ReplyOutcome::Interrupted(QueueAction::Advance) => {
+                start_waiting(&mut tx, chat_id, candidate).await?
+            }
+            ReplyOutcome::Interrupted(QueueAction::Pause) | ReplyOutcome::Failed => None,
         };
 
         tx.commit().await?;

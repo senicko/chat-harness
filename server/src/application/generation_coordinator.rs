@@ -13,24 +13,40 @@ use super::{
 };
 use crate::domain::{
     chat::{
-        ChatId, Message, MessageId, MessagePart, MessageRepository, MessageStatus, ReplyOutcome,
-        SendNow, Submission, ToolStatus,
+        ChatId, Message, MessageId, MessagePart, MessageRepository, MessageStatus, QueueAction,
+        ReplyOutcome, SendNow, Submission, ToolStatus,
     },
     llm::ChatMessage,
     message_event_log::{MessageEvent, MessageEventLog},
 };
 
-type Stops = Arc<Mutex<HashMap<MessageId, watch::Sender<bool>>>>;
+struct Control {
+    signal: watch::Sender<bool>,
+    requested: Option<QueueAction>,
+}
+
+type Stops = Arc<Mutex<HashMap<(ChatId, MessageId), Control>>>;
 
 struct Reservation {
+    chat_id: ChatId,
     id: MessageId,
     stop: watch::Receiver<bool>,
     stops: Stops,
 }
 
+impl Reservation {
+    fn unregister(&self) -> Option<QueueAction> {
+        self.stops
+            .lock()
+            .unwrap()
+            .remove(&(self.chat_id, self.id))
+            .and_then(|control| control.requested)
+    }
+}
+
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.stops.lock().unwrap().remove(&self.id);
+        self.unregister();
     }
 }
 
@@ -57,12 +73,17 @@ impl GenerationCoordinator {
     }
 
     /// Reserves a signal before a generating row can become visible to other requests.
-    fn reserve(&self) -> Reservation {
+    fn reserve(&self, chat_id: ChatId) -> Reservation {
         let id = MessageId::now_v7();
-        let (sender, stop) = watch::channel(false);
-        self.stops.lock().unwrap().insert(id, sender);
+        let (signal, stop) = watch::channel(false);
+        let control = Control {
+            signal,
+            requested: None,
+        };
+        self.stops.lock().unwrap().insert((chat_id, id), control);
 
         Reservation {
+            chat_id,
             id,
             stop,
             stops: self.stops.clone(),
@@ -70,7 +91,7 @@ impl GenerationCoordinator {
     }
 
     pub(super) async fn submit(self: Arc<Self>, prompt: Message) -> anyhow::Result<Submission> {
-        let candidate = self.reserve();
+        let candidate = self.reserve(prompt.chat_id);
         let result = self.messages.submit(&prompt, candidate.id).await?;
 
         if let Submission::Started(_) = result {
@@ -80,13 +101,33 @@ impl GenerationCoordinator {
         Ok(result)
     }
 
+    /// The first accepted command determines whether the waiting batch will run.
+    fn interrupt(&self, chat_id: ChatId, id: MessageId, action: QueueAction) -> bool {
+        let mut stops = self.stops.lock().unwrap();
+        let Some(control) = stops.get_mut(&(chat_id, id)) else {
+            return false;
+        };
+
+        if control.requested.is_some() {
+            return false;
+        }
+
+        control.requested = Some(action);
+        control.signal.send_replace(true);
+        true
+    }
+
+    pub(super) fn stop(&self, chat_id: ChatId, id: MessageId) -> bool {
+        self.interrupt(chat_id, id, QueueAction::Pause)
+    }
+
     pub(super) async fn send_now(
         self: Arc<Self>,
         chat_id: ChatId,
         queued_id: MessageId,
         expected: Option<MessageId>,
     ) -> anyhow::Result<SendNow> {
-        let candidate = self.reserve();
+        let candidate = self.reserve(chat_id);
         let result = self
             .messages
             .send_now(chat_id, queued_id, expected, candidate.id)
@@ -94,11 +135,9 @@ impl GenerationCoordinator {
 
         match &result {
             SendNow::Interrupt(id) => {
-                let stops = self.stops.lock().unwrap();
-                let Some(sender) = stops.get(id) else {
+                if !self.interrupt(chat_id, *id, QueueAction::Advance) {
                     return Ok(SendNow::Stale);
-                };
-                sender.send_replace(true);
+                }
             }
             SendNow::Started(_) => self.launch(chat_id, candidate).await?,
             SendNow::Stale => {}
@@ -138,20 +177,24 @@ impl GenerationCoordinator {
                 .instrument(tracing::info_span!("generation", message_id = %id))
                 .await;
 
-            let (outcome, event) = match result {
-                Ok(()) => (ReplyOutcome::Completed, MessageEvent::Finished),
-                Err(error) if error.is::<Interrupted>() => {
+            let requested = active.unregister();
+            let (outcome, event) = match (result, requested) {
+                (Ok(()), None) => (ReplyOutcome::Completed, MessageEvent::Finished),
+                (Err(error), Some(action)) if error.is::<Interrupted>() => {
                     writer.close_pending_tools(ToolStatus::Interrupted);
-                    (ReplyOutcome::Interrupted, MessageEvent::Interrupted)
+                    (ReplyOutcome::Interrupted(action), MessageEvent::Interrupted)
                 }
-                Err(error) => {
+                (Ok(()), Some(action)) => {
+                    (ReplyOutcome::Interrupted(action), MessageEvent::Interrupted)
+                }
+                (Err(error), _) => {
                     tracing::error!(%id, error = format!("{error:#}"), "generation failed");
                     writer.close_pending_tools(ToolStatus::Failed);
                     (ReplyOutcome::Failed, MessageEvent::Failed)
                 }
             };
 
-            let next = self.reserve();
+            let next = self.reserve(chat_id);
             let successor = self
                 .finish(chat_id, id, writer.parts(), outcome, next.id)
                 .await?;
@@ -201,7 +244,7 @@ impl GenerationCoordinator {
 
         let expected = match outcome {
             ReplyOutcome::Completed => MessageStatus::Completed,
-            ReplyOutcome::Interrupted => MessageStatus::Interrupted,
+            ReplyOutcome::Interrupted(_) => MessageStatus::Interrupted,
             ReplyOutcome::Failed => MessageStatus::Failed,
         };
         if reply.status != expected {

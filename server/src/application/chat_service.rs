@@ -105,6 +105,11 @@ impl ChatService {
         Ok(result)
     }
 
+    /// Requests interruption of this reply without starting any queued work.
+    pub fn stop(&self, chat_id: ChatId, reply_id: MessageId) -> bool {
+        self.coordinator.stop(chat_id, reply_id)
+    }
+
     /// Interrupts only the observed reply or resumes an idle queue.
     pub async fn send_now(
         &self,

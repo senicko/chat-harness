@@ -2,7 +2,6 @@ import { useRef, type KeyboardEvent } from "react"
 import { ArrowUpIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 
@@ -10,9 +9,8 @@ interface PromptInputProps {
   value: string
   onValueChange: (value: string) => void
   onSubmit: () => void
-  /** Blocks submitting and shows a spinner in place of the send button icon. */
-  busy?: boolean
-  /** Blocks submitting. */
+  /** Shows a stop button while the draft is empty. */
+  onStop?: () => void
   disabled?: boolean
   placeholder?: string
   autoFocus?: boolean
@@ -24,14 +22,15 @@ export function PromptInput({
   value,
   onValueChange,
   onSubmit,
-  busy = false,
+  onStop,
   disabled = false,
   placeholder = "Ask anything",
   autoFocus,
   className,
 }: PromptInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const canSubmit = !busy && !disabled && value.trim() !== ""
+  const empty = value.trim() === ""
+  const canSubmit = !disabled && !empty
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (
@@ -70,19 +69,34 @@ export function PromptInput({
         rows={1}
         className="max-h-52 min-h-9 resize-none rounded-none border-0 bg-transparent px-0 py-1.5 text-[15px]/[22px] shadow-none focus-visible:ring-0 md:py-1.5 md:text-[15px]/[22px] dark:bg-transparent"
       />
-      <Button
-        type="submit"
-        size="icon-lg"
-        aria-label="Send"
-        variant={busy ? "ghost" : "default"}
-        disabled={!canSubmit}
-        className={cn(
-          "rounded-full",
-          busy && "text-foreground disabled:opacity-100"
-        )}
-      >
-        {busy ? <Spinner aria-label="Generating" /> : <ArrowUpIcon />}
-      </Button>
+      {onStop && empty ? (
+        <Button
+          key="stop"
+          type="button"
+          size="icon-lg"
+          aria-label="Stop generating"
+          title="Stop generating"
+          className="rounded-full bg-secondary text-foreground hover:bg-muted dark:bg-primary dark:text-background dark:hover:bg-primary/80"
+          disabled={disabled}
+          onClick={() => {
+            onStop()
+            textareaRef.current?.focus()
+          }}
+        >
+          <span aria-hidden className="size-2.5 rounded-xs bg-current" />
+        </Button>
+      ) : (
+        <Button
+          key="send"
+          type="submit"
+          size="icon-lg"
+          aria-label="Send"
+          className="rounded-full"
+          disabled={!canSubmit}
+        >
+          <ArrowUpIcon />
+        </Button>
+      )}
     </form>
   )
 }
