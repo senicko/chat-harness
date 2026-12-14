@@ -80,6 +80,13 @@ export async function sendMessage(chatId: ChatId, prompt: Prompt) {
   }
 }
 
+export function stopReply(chatId: ChatId, replyId: MessageId) {
+  return requestJson<{ action: "interruptRequested" | "stale" }>(
+    "POST",
+    `${chatUrl(chatId)}/messages/${encodeURIComponent(replyId)}/stop`
+  )
+}
+
 export function sendNow(
   chatId: ChatId,
   queuedId: MessageId,

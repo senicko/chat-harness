@@ -39,6 +39,7 @@ pub fn router() -> Router<AppState> {
             "/{chat_id}/messages/{message_id}/events",
             get(message_events_handler),
         )
+        .route("/{chat_id}/messages/{message_id}/stop", post(stop_handler))
         .route(
             "/{chat_id}/messages/{queued_id}/send-now",
             post(send_now_handler),
@@ -192,6 +193,20 @@ async fn send_message_handler(
     };
 
     Ok((status, Json(MessageDto::from(message))))
+}
+
+async fn stop_handler(
+    State(state): State<AppState>,
+    path: Result<Path<(ChatId, MessageId)>, PathRejection>,
+) -> Result<impl IntoResponse, ProblemDetails> {
+    let Path((chat_id, reply_id)) = path?;
+    let (status, action) = if state.chat_service.stop(chat_id, reply_id) {
+        (StatusCode::ACCEPTED, "interruptRequested")
+    } else {
+        (StatusCode::OK, "stale")
+    };
+
+    Ok((status, Json(json!({ "action": action }))))
 }
 
 async fn send_now_handler(

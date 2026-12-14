@@ -9,7 +9,7 @@ export const chatKeys = {
   messages: (chatId: ChatId) => ["chats", "messages", chatId] as const,
   /** Mutation key of every request that sends a prompt. */
   send: ["chats", "send"] as const,
-  sendNow: ["chats", "send-now"] as const,
+  replyAction: ["chats", "reply-action"] as const,
 }
 
 export function chatsQueryOptions() {

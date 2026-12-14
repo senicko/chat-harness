@@ -18,7 +18,7 @@ use sse::{
         tool_registry::ToolRegistry, turn_runner::TurnRunner,
     },
     domain::{
-        chat::{MessageId, MessagePart, MessageStatus, Submission, ToolStatus},
+        chat::{MessageId, MessagePart, MessageStatus, SendNow, Submission, ToolStatus},
         llm::{LlmProvider, ModelRequest, ReplyChunk, ReplyStream, RoundEnd},
         message_event_log::{EntryId, MessageEvent, MessageEventLog, MessageEventStream},
         tool::{Tool, ToolCall, ToolDefinition, ToolError, ToolOutput},
@@ -256,6 +256,27 @@ async fn wait(signal: &Notify) {
         .unwrap();
 }
 
+fn queue_service(
+    pool: PgPool,
+    model: Arc<QueueModel>,
+    registry: ToolRegistry,
+) -> (Arc<ChatService>, Arc<RecordingLog>) {
+    let log = Arc::new(RecordingLog::default());
+    let messages = Arc::new(PostgresMessageRepository::new(pool.clone()));
+    let service = Arc::new(ChatService::new(
+        Arc::new(PostgresChatRepository::new(pool)),
+        messages.clone(),
+        Arc::new(GenerationCoordinator::new(
+            messages,
+            log.clone(),
+            Arc::new(TurnRunner::new(model, registry)),
+        )),
+        log.clone(),
+    ));
+
+    (service, log)
+}
+
 async fn exercise_queue(pool: PgPool, interrupt: bool) {
     let model = Arc::new(QueueModel::default());
     let tool = Arc::new(BlockingTool {
@@ -273,19 +294,7 @@ async fn exercise_queue(pool: PgPool, interrupt: bool) {
         ToolRegistry::default()
     };
 
-    let log = Arc::new(RecordingLog::default());
-    let messages = Arc::new(PostgresMessageRepository::new(pool.clone()));
-    let service = Arc::new(ChatService::new(
-        Arc::new(PostgresChatRepository::new(pool)),
-        messages.clone(),
-        Arc::new(GenerationCoordinator::new(
-            messages,
-            log.clone(),
-            Arc::new(TurnRunner::new(model.clone(), registry)),
-        )),
-        log.clone(),
-    ));
-
+    let (service, log) = queue_service(pool, model.clone(), registry);
     let chat = service.create_chat("queue".into()).await.unwrap();
     let Submission::Started(first) = service.send(chat.id, "plan".into(), None).await.unwrap()
     else {
@@ -385,4 +394,92 @@ async fn send_now_drops_a_running_tool_and_starts_one_fresh_reply(pool: PgPool) 
 #[sqlx::test]
 async fn natural_completion_includes_the_answer_and_all_waiting_prompts(pool: PgPool) {
     exercise_queue(pool, false).await;
+}
+
+#[sqlx::test]
+async fn stop_pauses_the_queue_and_cannot_cancel_another_reply(pool: PgPool) {
+    let model = Arc::new(QueueModel::default());
+    let (service, log) = queue_service(pool, model.clone(), ToolRegistry::default());
+    let app = router(
+        AppState {
+            chat_service: service.clone(),
+        },
+        vec![],
+    );
+    let chat = service.create_chat("stop".into()).await.unwrap();
+    let other = service.create_chat("other".into()).await.unwrap();
+    let Submission::Started(first) = service.send(chat.id, "plan".into(), None).await.unwrap()
+    else {
+        panic!("missing first reply");
+    };
+    wait(&model.entered).await;
+
+    let stop = |chat_id, reply_id| {
+        Request::post(format!("/api/v1/chats/{chat_id}/messages/{reply_id}/stop"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        app.clone()
+            .oneshot(stop(other.id, first.id))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let Submission::Queued(queued) = service
+        .send(chat.id, "Saturday".into(), None)
+        .await
+        .unwrap()
+    else {
+        panic!("expected waiting prompt");
+    };
+
+    assert_eq!(
+        app.clone()
+            .oneshot(stop(chat.id, first.id))
+            .await
+            .unwrap()
+            .status(),
+        202
+    );
+    wait(&log.closed).await;
+    let rows = service.list_messages(chat.id).await.unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].status, MessageStatus::Interrupted);
+    assert_eq!(rows[2].status, MessageStatus::Queued);
+    assert_eq!(model.histories.lock().unwrap().len(), 1);
+    assert!(
+        !service
+            .list_chats()
+            .await
+            .unwrap()
+            .iter()
+            .any(|chat| chat.generating)
+    );
+
+    let SendNow::Started(second) = service.send_now(chat.id, queued.id, None).await.unwrap() else {
+        panic!("expected the paused queue to resume");
+    };
+    wait(&model.entered).await;
+    assert_eq!(
+        app.clone()
+            .oneshot(stop(chat.id, first.id))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        app.oneshot(stop(chat.id, second.id))
+            .await
+            .unwrap()
+            .status(),
+        202
+    );
+    wait(&log.closed).await;
+    let rows = service.list_messages(chat.id).await.unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[3].status, MessageStatus::Interrupted);
+    assert_eq!(model.histories.lock().unwrap()[1], ["plan", "Saturday"]);
 }

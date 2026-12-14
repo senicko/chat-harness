@@ -55,9 +55,15 @@ pub enum MessagePart {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueAction {
+    Pause,
+    Advance,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyOutcome {
     Completed,
-    Interrupted,
+    Interrupted(QueueAction),
     Failed,
 }
 
@@ -121,7 +127,7 @@ pub trait MessageRepository: Send + Sync {
         candidate: MessageId,
     ) -> anyhow::Result<SendNow>;
 
-    /// Finalizes one active reply and atomically claims waiting prompts unless it failed.
+    /// Finalizes the active reply and claims waiting prompts on completion or explicit advance.
     async fn finish_and_advance(
         &self,
         chat_id: ChatId,

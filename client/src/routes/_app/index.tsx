@@ -45,7 +45,7 @@ function NewChatPage() {
             value={draft}
             onValueChange={setDraft}
             onSubmit={submit}
-            busy={startChat.isPending}
+            disabled={startChat.isPending}
             autoFocus
           />
           {startChat.isError && (

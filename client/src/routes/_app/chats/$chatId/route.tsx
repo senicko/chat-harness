@@ -4,6 +4,7 @@ import { ArrowDownIcon } from "lucide-react"
 
 import { PromptInput } from "@/components/prompt-input"
 import { RouteNotFound } from "@/components/route-not-found"
+import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import type { ChatId } from "@/features/chats/api"
 import {
@@ -17,14 +18,10 @@ import { HttpError } from "@/lib/http"
 import { ComposerError } from "../../-components/composer-error"
 import { PageHeader } from "../../-components/page-header"
 import { useDraft } from "../../-hooks/use-draft"
-import {
-  floatingButtonClassName,
-  GeneratingIndicator,
-} from "./-components/generating-indicator"
 import { MessageList } from "./-components/message-list"
+import { useReplyAction } from "./-hooks/use-reply-action"
 import { useReplyStream } from "./-hooks/use-reply-stream"
 import { useSendMessage } from "./-hooks/use-send-message"
-import { useSendNow } from "./-hooks/use-send-now"
 import { messageQueue } from "./-utils/message-queue"
 
 export const Route = createFileRoute("/_app/chats/$chatId")({
@@ -81,7 +78,7 @@ function Conversation({ chatId }: { chatId: ChatId }) {
   const title = useChatTitle(chatId)
   const history = useQuery(messagesQueryOptions(chatId))
   const send = useSendMessage(chatId)
-  const sendNow = useSendNow(chatId)
+  const replyAction = useReplyAction(chatId)
   const {
     ref: scrollRef,
     atBottom,
@@ -112,16 +109,19 @@ function Conversation({ chatId }: { chatId: ChatId }) {
 
   const reload = () => {
     send.reset()
-    sendNow.reset()
+    replyAction.reset()
     void Promise.all([
       queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) }),
       queryClient.invalidateQueries({ queryKey: chatKeys.list }),
     ])
   }
 
-  const generating = reply !== undefined
+  const actionsDisabled =
+    historyFailed || send.isPending || replyAction.isPending
   const jumpToLatest = () => scrollToBottom({ animated: true })
-  const error = historyFailed ? history.error : (send.error ?? sendNow.error)
+  const error = historyFailed
+    ? history.error
+    : (send.error ?? replyAction.error)
 
   return (
     <div className="relative min-h-0 flex-1">
@@ -136,9 +136,10 @@ function Conversation({ chatId }: { chatId: ChatId }) {
             anchor && {
               id: anchor.id,
               count,
-              disabled: sendNow.isPending || send.isPending || historyFailed,
+              disabled: actionsDisabled,
               sendNow: () =>
-                sendNow.mutate({
+                replyAction.mutate({
+                  type: "sendNow",
                   queuedId: anchor.id,
                   expectedReplyId: reply?.id ?? null,
                 }),
@@ -151,30 +152,27 @@ function Conversation({ chatId }: { chatId: ChatId }) {
         className="absolute inset-x-0 top-0 z-10 border-b bg-background/70 backdrop-blur-sm"
       />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 pb-4 *:pointer-events-auto">
-        {(generating || !atBottom) && (
-          <div className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2">
-            {generating ? (
-              <GeneratingIndicator
-                onJumpToLatest={atBottom ? undefined : jumpToLatest}
-              />
-            ) : (
-              <button
-                type="button"
-                aria-label="Jump to latest"
-                onClick={jumpToLatest}
-                className={floatingButtonClassName}
-              >
-                <ArrowDownIcon />
-              </button>
-            )}
-          </div>
+        {!atBottom && (
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label="Jump to latest"
+            onClick={jumpToLatest}
+            className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2 rounded-full bg-background/70 shadow-sm backdrop-blur-sm dark:bg-background/70"
+          >
+            <ArrowDownIcon />
+          </Button>
         )}
         <PromptInput
           value={draft}
           onValueChange={setDraft}
           onSubmit={submit}
-          busy={send.isPending}
-          disabled={historyFailed}
+          onStop={
+            reply &&
+            (() => replyAction.mutate({ type: "stop", replyId: reply.id }))
+          }
+          disabled={actionsDisabled}
           autoFocus
           className="bg-background/70 backdrop-blur-md"
         />

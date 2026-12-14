@@ -20,20 +20,22 @@ test("stacking prompts keeps the current stream and moves the shared action", ()
   })
 })
 
-test("a paused queue can resume and hand off to a new stream", () => {
-  const prior = { id: "a", status: "failed" }
-  const queued = { id: "q", status: "queued" }
-  const paused = messageQueue([prior, queued])
-  assert.equal(paused.reply, undefined)
-  assert.equal(paused.anchor, queued)
+for (const status of ["failed", "interrupted"]) {
+  test(`the queue can resume after the previous reply was ${status}`, () => {
+    const prior = { id: "a", status }
+    const queued = { id: "q", status: "queued" }
+    const paused = messageQueue([prior, queued])
+    assert.equal(paused.reply, undefined)
+    assert.equal(paused.anchor, queued)
 
-  const next = { id: "b", status: "generating" }
-  const resumed = messageQueue([
-    prior,
-    { ...queued, status: "completed" },
-    next,
-  ])
-  assert.equal(resumed.reply, next)
-  assert.equal(resumed.count, 0)
-  assert.equal(resumed.anchor, undefined)
-})
+    const next = { id: "b", status: "generating" }
+    const resumed = messageQueue([
+      prior,
+      { ...queued, status: "completed" },
+      next,
+    ])
+    assert.equal(resumed.reply, next)
+    assert.equal(resumed.count, 0)
+    assert.equal(resumed.anchor, undefined)
+  })
+}
