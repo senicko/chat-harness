@@ -59,7 +59,7 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::debug!("listening on {addr}");
 
-    axum::serve(listener, http::router(state))
+    axum::serve(listener, http::router(state, config.cors_allowed_origins))
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("failed to serve")?;

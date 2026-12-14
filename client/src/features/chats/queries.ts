@@ -7,6 +7,8 @@ const GENERATING_POLL_INTERVAL_MS = 2000
 export const chatKeys = {
   list: ["chats", "list"] as const,
   messages: (chatId: ChatId) => ["chats", "messages", chatId] as const,
+  /** Mutation key of every request that sends a prompt. */
+  send: ["chats", "send"] as const,
 }
 
 export function chatsQueryOptions() {

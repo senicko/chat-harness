@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { ChevronRightIcon } from "lucide-react"
+import { ChevronDownIcon, ChevronRightIcon } from "lucide-react"
 
 import {
   Collapsible,
@@ -21,18 +21,19 @@ export function Thoughts({ reasoning, thinking }: ThoughtsProps) {
 
   return (
     <Collapsible open={open} onOpenChange={setOpenedByUser}>
-      <CollapsibleTrigger className="group flex items-center gap-2 rounded-md text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
-        {thinking && <Spinner aria-hidden />}
+      <CollapsibleTrigger className="flex items-center gap-1.5 rounded-md text-xs/[18px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
+        {thinking && <Spinner aria-hidden className="ml-0.5 size-3.5" />}
         <span className={thinking ? "animate-pulse" : undefined}>
           {thinking ? "Thinking…" : "Thoughts"}
         </span>
-        <ChevronRightIcon
-          aria-hidden
-          className="size-4 transition-transform group-data-panel-open:rotate-90"
-        />
+        {open ? (
+          <ChevronDownIcon aria-hidden className="size-3.5" />
+        ) : (
+          <ChevronRightIcon aria-hidden className="size-3.5" />
+        )}
       </CollapsibleTrigger>
       {reasoning !== "" && (
-        <CollapsibleContent className="mt-3 border-l-2 pl-4 text-sm/6 wrap-break-word whitespace-pre-wrap text-muted-foreground">
+        <CollapsibleContent className="mt-2 border-l-2 pl-4 text-xs/[18px] wrap-break-word whitespace-pre-wrap text-muted-foreground">
           {reasoning}
         </CollapsibleContent>
       )}

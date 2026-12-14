@@ -37,7 +37,8 @@ impl From<InsertExchangeError> for ChatError {
     }
 }
 
-/// Stores chats and generates replies in the background, exposing their progress as event streams.
+/// Stores chats and generates replies in the background,
+/// exposing their progress as event streams.
 pub struct ChatService {
     chat_repository: Arc<dyn ChatRepository>,
     message_repository: Arc<dyn MessageRepository>,

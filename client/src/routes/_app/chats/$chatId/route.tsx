@@ -1,18 +1,26 @@
-import { useState } from "react"
-import { useSuspenseQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, notFound } from "@tanstack/react-router"
+import { ArrowDownIcon } from "lucide-react"
 
 import { PromptInput } from "@/components/prompt-input"
 import { RouteNotFound } from "@/components/route-not-found"
+import { Spinner } from "@/components/ui/spinner"
 import type { ChatId } from "@/features/chats/api"
 import {
+  chatKeys,
   chatsQueryOptions,
   messagesQueryOptions,
 } from "@/features/chats/queries"
 import { useStickToBottom } from "@/hooks/use-stick-to-bottom"
 import { HttpError } from "@/lib/http"
 
+import { ComposerError } from "../../-components/composer-error"
 import { PageHeader } from "../../-components/page-header"
+import { useDraft } from "../../-hooks/use-draft"
+import {
+  floatingButtonClassName,
+  GeneratingIndicator,
+} from "./-components/generating-indicator"
 import { MessageList } from "./-components/message-list"
 import { useReplyStream } from "./-hooks/use-reply-stream"
 import { useSendMessage } from "./-hooks/use-send-message"
@@ -29,15 +37,36 @@ export const Route = createFileRoute("/_app/chats/$chatId")({
       ) {
         throw notFound()
       }
-
-      throw error
+      // Other failures are shown next to the composer.
     }
   },
   component: ChatPage,
+  pendingComponent: ChatPending,
   notFoundComponent: () => (
     <RouteNotFound message="This chat does not exist." />
   ),
 })
+
+function useChatTitle(chatId: ChatId) {
+  const { data: chats } = useQuery(chatsQueryOptions())
+
+  return chats?.find((chat) => chat.id === chatId)?.title ?? "Chat"
+}
+
+function ChatPending() {
+  const { chatId } = Route.useParams()
+  const title = useChatTitle(chatId)
+
+  return (
+    <>
+      <PageHeader title={title} />
+      <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+        <Spinner aria-hidden />
+        Loading messages
+      </div>
+    </>
+  )
+}
 
 function ChatPage() {
   const { chatId } = Route.useParams()
@@ -46,17 +75,23 @@ function ChatPage() {
 }
 
 function Conversation({ chatId }: { chatId: ChatId }) {
-  const { data: chats } = useSuspenseQuery(chatsQueryOptions())
-  const { data: messages } = useSuspenseQuery(messagesQueryOptions(chatId))
+  const queryClient = useQueryClient()
+  const title = useChatTitle(chatId)
+  const history = useQuery(messagesQueryOptions(chatId))
   const send = useSendMessage(chatId)
-  const { ref: scrollRef, scrollToBottom } = useStickToBottom<HTMLDivElement>()
-  const [draft, setDraft] = useState("")
+  const {
+    ref: scrollRef,
+    atBottom,
+    scrollToBottom,
+  } = useStickToBottom<HTMLDivElement>()
+  const [draft, setDraft] = useDraft(chatId)
 
+  const messages = history.data ?? []
+  const historyFailed = history.isError
   const last = messages.at(-1)
   const reply = last?.status === "generating" ? last : undefined
   const streamed = useReplyStream(chatId, reply?.id)
 
-  const title = chats.find((chat) => chat.id === chatId)?.title ?? "Chat"
   const shownMessages = reply
     ? messages.map((message) =>
         message.id === reply.id ? { ...message, ...streamed } : message
@@ -67,36 +102,73 @@ function Conversation({ chatId }: { chatId: ChatId }) {
     const content = draft.trim()
     setDraft("")
     scrollToBottom()
-    send.mutate(content, {
-      onError: () => setDraft((current) => current || content),
-    })
+    send.mutate(content)
   }
 
+  const reload = () => {
+    send.reset()
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) }),
+      queryClient.invalidateQueries({ queryKey: chatKeys.list }),
+    ])
+  }
+
+  const generating = send.isPending || reply !== undefined
+  const jumpToLatest = () => scrollToBottom({ animated: true })
+  const error = historyFailed ? history.error : send.error
+
   return (
-    <>
-      <PageHeader title={title} />
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+    <div className="relative min-h-0 flex-1">
+      <div
+        ref={scrollRef}
+        className="transcript-scroller absolute inset-0 overflow-y-auto"
+      >
         <MessageList
           messages={shownMessages}
           pendingPrompt={send.isPending ? send.variables : undefined}
         />
       </div>
-      <div className="relative mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 pb-4 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-12 before:bg-linear-to-t before:from-background before:from-40% before:to-transparent">
-        {/* Positioned so its ring and shadow paint above the fade. */}
+      <PageHeader
+        title={title}
+        className="absolute inset-x-0 top-0 z-10 border-b bg-background/70 backdrop-blur-sm"
+      />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 pb-4 *:pointer-events-auto">
+        {(generating || !atBottom) && (
+          <div className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2">
+            {generating ? (
+              <GeneratingIndicator
+                onJumpToLatest={atBottom ? undefined : jumpToLatest}
+              />
+            ) : (
+              <button
+                type="button"
+                aria-label="Jump to latest"
+                onClick={jumpToLatest}
+                className={floatingButtonClassName}
+              >
+                <ArrowDownIcon />
+              </button>
+            )}
+          </div>
+        )}
         <PromptInput
           value={draft}
           onValueChange={setDraft}
           onSubmit={submit}
-          busy={send.isPending || reply !== undefined}
+          busy={generating}
+          disabled={historyFailed}
           autoFocus
-          className="relative"
+          className="bg-background/70 backdrop-blur-md"
         />
-        {send.isError && (
-          <p role="alert" className="px-5 text-sm text-destructive">
-            {send.error.message}
-          </p>
+        {error && (
+          <ComposerError
+            message={error.message}
+            onReload={reload}
+            reloading={history.isFetching}
+            className="rounded-2xl bg-background/70 py-1.5 backdrop-blur-md"
+          />
         )}
       </div>
-    </>
+    </div>
   )
 }

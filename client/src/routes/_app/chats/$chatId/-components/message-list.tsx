@@ -19,7 +19,7 @@ export function MessageList({ messages, pendingPrompt }: MessageListProps) {
       role="log"
       aria-label="Messages"
       aria-busy={generating}
-      className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 pt-6 pb-16"
+      className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 pt-18 pb-40"
     >
       {messages.map((message) => (
         <li key={message.id}>
@@ -41,7 +41,7 @@ export function MessageList({ messages, pendingPrompt }: MessageListProps) {
 
 function UserMessage({ content }: { content: string }) {
   return (
-    <div className="ml-auto w-fit max-w-[85%] rounded-3xl bg-muted px-4 py-2.5 wrap-break-word whitespace-pre-wrap">
+    <div className="ml-auto w-fit max-w-[85%] rounded-3xl bg-muted px-4 py-2.5 text-[15px]/[22px] wrap-break-word whitespace-pre-wrap">
       {content}
     </div>
   )
@@ -57,12 +57,6 @@ function AssistantMessage({ message }: { message: Message }) {
         <Thoughts reasoning={message.reasoning} thinking={thinking} />
       )}
       {message.content !== "" && <Markdown markdown={message.content} />}
-      {generating && !thinking && (
-        <span
-          aria-hidden
-          className="size-3 animate-pulse rounded-full bg-foreground"
-        />
-      )}
       {message.status === "failed" && (
         <p className="flex items-center gap-2 text-sm text-destructive">
           <CircleAlertIcon className="size-4" />

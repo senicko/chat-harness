@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode, header},
+    http::{HeaderValue, Request, StatusCode, header},
 };
 use sse::{
     application::chat_service::ChatService,
@@ -26,15 +26,60 @@ pub struct TestResponse {
     pub body: String,
 }
 
+pub const ALLOWED_ORIGIN: &str = "tauri://localhost";
+
 pub fn app() -> Router {
-    router(AppState {
-        chat_service: Arc::new(ChatService::new(
-            Arc::new(EmptyChatRepository),
-            Arc::new(UnusedMessageRepository),
-            Arc::new(UnusedLlmProvider),
-            Arc::new(EmptyEventLog),
-        )),
-    })
+    router(
+        AppState {
+            chat_service: Arc::new(ChatService::new(
+                Arc::new(EmptyChatRepository),
+                Arc::new(UnusedMessageRepository),
+                Arc::new(UnusedLlmProvider),
+                Arc::new(EmptyEventLog),
+            )),
+        },
+        vec![HeaderValue::from_static(ALLOWED_ORIGIN)],
+    )
+}
+
+/// Sends a CORS preflight request and returns the allowed origin from the response.
+pub async fn preflight(
+    app: Router,
+    uri: &str,
+    origin: &str,
+    method: &str,
+    headers: &str,
+) -> Option<String> {
+    let request = Request::builder()
+        .method("OPTIONS")
+        .uri(uri)
+        .header(header::ORIGIN, origin)
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, method)
+        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, headers)
+        .body(Body::empty())
+        .unwrap();
+
+    allowed_origin(app, request).await
+}
+
+/// Sends a GET request from an origin and returns the allowed origin from the response.
+pub async fn get_from(app: Router, uri: &str, origin: &str) -> Option<String> {
+    let request = Request::builder()
+        .uri(uri)
+        .header(header::ORIGIN, origin)
+        .body(Body::empty())
+        .unwrap();
+
+    allowed_origin(app, request).await
+}
+
+async fn allowed_origin(app: Router, request: Request<Body>) -> Option<String> {
+    let response = app.oneshot(request).await.unwrap();
+
+    response
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        .map(|value| value.to_str().unwrap().to_owned())
 }
 
 pub async fn send(app: Router, method: &str, uri: &str) -> TestResponse {

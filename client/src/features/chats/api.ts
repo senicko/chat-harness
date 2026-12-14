@@ -1,3 +1,4 @@
+import { apiUrl } from "@/lib/api-url"
 import { requestJson } from "@/lib/http"
 
 export type ChatId = string
@@ -26,7 +27,7 @@ export interface ReplyDelta {
   text: string
 }
 
-const CHATS_URL = "/api/v1/chats"
+const CHATS_URL = apiUrl("/api/v1/chats")
 
 function chatUrl(chatId: ChatId) {
   return `${CHATS_URL}/${encodeURIComponent(chatId)}`

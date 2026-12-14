@@ -3,8 +3,15 @@ mod problem;
 
 use std::sync::Arc;
 
-use axum::{Router, http::StatusCode, routing::get};
-use tower_http::trace::TraceLayer;
+use axum::{
+    Router,
+    http::{HeaderName, HeaderValue, Method, StatusCode, header},
+    routing::get,
+};
+use tower_http::{
+    cors::{AllowOrigin, CorsLayer},
+    trace::TraceLayer,
+};
 
 use crate::application::chat_service::ChatService;
 
@@ -15,12 +22,24 @@ pub struct AppState {
     pub chat_service: Arc<ChatService>,
 }
 
-pub fn router(state: AppState) -> Router {
+/// Builds the HTTP API. Browsers may call it from its own origin and from cors_allowed_origins.
+pub fn router(state: AppState, cors_allowed_origins: Vec<HeaderValue>) -> Router {
     Router::new()
         .route("/health", get(health_handler))
         .nest("/api/v1", api_router())
         .with_state(state)
+        .layer(cors_layer(cors_allowed_origins))
         .layer(TraceLayer::new_for_http())
+}
+
+fn cors_layer(allowed_origins: Vec<HeaderValue>) -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(allowed_origins))
+        .allow_methods([Method::GET, Method::POST])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            HeaderName::from_static("last-event-id"),
+        ])
 }
 
 fn api_router() -> Router<AppState> {
