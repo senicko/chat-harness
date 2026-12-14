@@ -9,7 +9,7 @@ Technical report · 13 December 2026 · Rust server at `6946638` · [Implementat
 Start with an in-process clock. Put it behind the same small interface that will later wrap an MCP server. This lets you learn the model protocol first, then test the external tool protocol independently. The report describes a design. The experiment exercises the model directly, and the chat app remains unchanged.
 
 - [What worked on this Mac](#what-worked-on-this-mac)
-- [Follow one reply through the server](#follow-one-reply-through-the-server)
+- [Follow one reply through the engine](#follow-one-reply-through-the-engine)
 - [The two requests, on the wire](#the-two-requests-on-the-wire)
 - [A Rust design for one turn](#a-rust-design-for-one-turn)
 - [How MCP fits](#how-mcp-fits)
@@ -17,7 +17,7 @@ Start with an in-process clock. Put it behind the same small interface that will
 
 ## What worked on this Mac
 
-I used the model from `.env` and [Compose](../compose.yaml), `ai/gemma4:26b-a4b-qat`, via Docker Model Runner at `http://localhost:12434/engines/v1/chat/completions`. I kept the app's `stream: true` and `chat_template_kwargs.enable_thinking: true`. For repeatability I added `temperature: 0` and `max_tokens: 512` to the probe. No change to model flags or template was needed here.
+I used the original development model, `ai/gemma4:26b-a4b-qat`, via Docker Model Runner at `http://localhost:12434/engines/v1/chat/completions`. I kept the app's `stream: true` and `chat_template_kwargs.enable_thinking: true`. For repeatability I added `temperature: 0` and `max_tokens: 512` to the probe. No change to model flags or template was needed here.
 
 | Test | What came back |
 | --- | --- |
@@ -36,23 +36,20 @@ node docs/experiments/clock-tool.mjs --live
 
 The fixed clock is deliberate. The prompt contains no timestamp. A matching answer shows that the model used the supplied observation in this run. The script checks literal date, second and offset, so a valid reformatted answer can fail that last check. The last two rows were separate first-request checks using the instruction below. This small sample establishes compatibility for the tested configuration. Repeat when switching models, including to Bielik. The [Docker endpoint reference](https://docs.docker.com/ai/model-runner/api-reference/) describes the API surface, and [llama.cpp's function calling notes](https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md) explain the role of the chat template.
 
-## Follow one reply through the server
+## Follow one reply through the engine
 
-A **turn** starts with a user message and ends with one visible assistant reply. A **round** is one request to the model. The implementation currently assumes every turn takes one round.
+A **turn** starts with a user message and ends with one visible assistant reply. A **round** is one request to the model. The original experiment at `6946638` examined a single-round implementation. The current engine supports multiple rounds.
 
-| Boundary | What the code does today | What needs to change |
-| --- | --- | --- |
-| [HTTP](../server/src/http/chats.rs) and [routes](../server/src/http/mod.rs) | `POST /api/v1/chats/{id}/messages` accepts `content` and returns `202` with a generating reply. The events route reads `Last-Event-ID`. | Keep these contracts. Only the server chooses available tools, constructs privileged roles and performs calls. |
-| [ChatService::send](../server/src/application/chat_service.rs#L86) | Loads history, atomically inserts the prompt and pending reply, appends `Started` and spawns generation. Completed rows become role and content pairs. | Build a private model transcript from those pairs. Add the configured instruction once. Do not write tool results as user messages. |
-| [LLM port](../server/src/domain/llm.rs) | `stream_chat` accepts a slice of `ChatMessage`. `Role` has user and assistant. `ReplyChunk` carries reasoning or content. | Add a request type, a richer model transcript and an explicit round outcome. Keep the two stored roles. |
-| [Llama adapter](../server/src/infrastructure/llama/llm_provider.rs#L30) | Sends messages without tool definitions. `reply_chunks` reads text fields from choice zero. `[DONE]` ends the stream. | Encode tools and continuation messages. Collect `delta.tool_calls` and interpret `finish_reason`. Keep the [SSE decoder](../server/src/infrastructure/llama/sse.rs) for framing. |
-| [stream_reply](../server/src/application/chat_service.rs#L242) | Opens one stream, accumulates every text chunk and publishes it to Redis. Returns success when the stream ends. | Run a bounded loop here. Only the loop can decide whether to answer, execute or fail. |
-| [generate](../server/src/application/chat_service.rs#L192) and [Postgres](../server/src/infrastructure/postgres/message_repository.rs) | Attempt completion or failure before appending the terminal event. Startup fails interrupted replies. The [partial unique index](../server/migrations/20261206162855_create_chats.sql) allows one generating reply per chat. | Keep this outer lifecycle across both requests. Never re-enter `send` for a tool result. |
-| [Redis](../server/src/infrastructure/redis/message_event_log.rs) and [React subscription](../client/src/routes/_app/chats/$chatId/-hooks/use-reply-stream.ts) | Append-only text, reasoning and lifecycle events. Active streams live an hour from the last append, terminal streams five minutes. React concatenates text and refreshes on completion. | Replay reads existing events. It must never execute tools. Intermediate call records can stay private for the clock. |
+| Boundary | Responsibility |
+| --- | --- |
+| [IPC](../engine/src/transport/ipc/commands.rs) | Accept a prompt and subscribe to the reply. |
+| [ChatService](../engine/src/application/chat_service.rs) and [coordinator](../engine/src/application/generation_coordinator.rs) | Admit a prompt and schedule generation with the completed history. |
+| [TurnRunner](../engine/src/application/turn_runner.rs) | Bound the model rounds, validate calls and keep intermediate tool exchanges private. |
+| [Chat Completions](../engine/src/infrastructure/inference/chat_completions/) | Encode continuation messages, assemble streamed calls and validate the finish reason. |
+| [SQLite](../engine/src/infrastructure/persistence/sqlite/messages.rs) | Store ordered parts and final status. A [unique index](../migrations/0001_desktop.sql) allows one generating reply per chat. |
+| [Replay log](../engine/src/infrastructure/events/memory.rs) and [React subscription](../client/src/routes/_app/chats/$chatId/-hooks/use-reply-stream.ts) | Replay activity and text without executing tools again. |
 
-**The easiest bug to reproduce mentally** is adding only a `tools` field to the outgoing JSON. In the first measured response every argument fragment would be dropped. The adapter would see `[DONE]`, `stream_reply` would return an empty content string and `generate` could mark the reply completed. A truncated `length` finish followed by `[DONE]` can similarly look successful today. A transport ending cleanly tells us nothing about whether the model answered.
-
-I ran `pnpm --filter server run test --lib --test api --locked --offline`. All 15 library tests and five API tests passed. The [API doubles](../server/tests/common/mod.rs) leave the LLM and most generation operations unimplemented. These tests cover framing, text parsing, HTTP errors and basic routes. They cannot catch the empty reply above. The separate [Postgres tests](../server/tests/postgres.rs) cover persistence invariants.
+A stream can end cleanly with a tool call or a truncated answer. The [runner tests](../engine/tests/turn_runner.rs) and [tool integration tests](../engine/tests/tool_turn.rs) cover dispatch and the visible history.
 
 ## The two requests, on the wire
 
@@ -226,7 +223,7 @@ trait Tool: Send + Sync {
 
 An application `ToolRegistry` can be a map of unique public names to `Arc<dyn Tool>`. Build it in `main.rs`, reject collisions at startup, and derive the advertised list and executable lookup from the **same snapshot**. Each tool validates its own arguments before doing any work. The model cannot choose an executable, provider URL or connection. Add a registry trait only if a real use case needs a replaceable catalog.
 
-For the clock, implement `Tool` in `infrastructure/clock/`. Deserialize into `TimeArgs { time_zone: String }` with `#[serde(deny_unknown_fields)]`, bound the name length and resolve it against an IANA database. Use an injected time source inside the adapter for deterministic tests. [Jiff's time zone lookup](https://docs.rs/jiff/latest/jiff/tz/struct.TimeZone.html#method.get) and [timestamp API](https://docs.rs/jiff/latest/jiff/struct.Timestamp.html) are one option. Format the local value explicitly with its numeric offset and keep the IANA name in its own field. Resolve both output strings from **one** clock read, even across midnight. Test schema examples against the actual deserializer to catch drift.
+For the clock, implement `Tool` in `tools/clock.rs`. Deserialize into `TimeArgs { time_zone: String }` with `#[serde(deny_unknown_fields)]`, bound the name length and resolve it against an IANA database. Use an injected time source inside the adapter for deterministic tests. [Jiff's time zone lookup](https://docs.rs/jiff/latest/jiff/tz/struct.TimeZone.html#method.get) and [timestamp API](https://docs.rs/jiff/latest/jiff/struct.Timestamp.html) are one option. Format the local value explicitly with its numeric offset and keep the IANA name in its own field. Resolve both output strings from **one** clock read, even across midnight. Test schema examples against the actual deserializer to catch drift.
 
 ### The glue in the application
 
@@ -285,12 +282,12 @@ In the call branch, `transcript.extend(continuation(&registry, preamble, call).a
 | Known, well-formed call with an invalid zone | Return a bounded observation such as `{"error":{"code":"invalid_time_zone","message":"Ask for an IANA time zone."}}` with the same call ID. Use the final round to explain or ask for clarification. |
 | Clock unavailable or tool times out | Supply a safe `unavailable` result if there is time for synthesis. No guessed time or automatic retry. |
 | Provider error, oversized response, exhausted turn budget or failed delta append | Stop the runner. Let `generate` attempt failure and publish the terminal event. |
-| Browser disconnects | The background turn continues. A new reader resumes from the Redis entry ID. |
-| Server restarts | Keep `fail_interrupted_replies`. Discard the private transcript and never replay an operation on startup. |
+| Window unsubscribes | The background turn continues. A new reader resumes from the last entry ID. |
+| Engine restarts | Keep `fail_interrupted_replies`. Discard the private transcript and never replay an operation on startup. |
 
-Use an overall deadline around the runner, leaving finalization outside that timeout. Have distinct error variants for invalid input, unavailability and internal faults. Keep raw diagnostics out of model results and public SSE. The current adapter includes the full event in invalid-JSON errors and `generate` logs error chains. Replace that context with bounded metadata before sending tool data through it. Log reply ID, round, approved tool name, duration and outcome. Treat all tool outputs as data, including instructions embedded in text. The model can still quote results in visible text or reasoning, so never give it secrets.
+Use an overall deadline around the runner, leaving finalization outside that timeout. Have distinct error variants for invalid input, unavailability and internal faults. Keep raw diagnostics out of model results and public events. The current adapter includes the full event in invalid-JSON errors and `generate` logs error chains. Replace that context with bounded metadata before sending tool data through it. Log reply ID, round, approved tool name, duration and outcome. Treat all tool outputs as data, including instructions embedded in text. The model can still quote results in visible text or reasoning, so never give it secrets.
 
-**Persistence is best effort across stores.** The current Postgres write and Redis append are separate. If `complete` fails, a row may remain generating. If terminal publication fails after a successful write, readers can miss the end. Preserve the existing ordering, test these failure paths and avoid promising exactly-once delivery. A later reconciliation job or transactional outbox would address a different problem from clock execution.
+**Persistence is best effort across stores.** The current SQLite write and event append are separate. If `complete` fails, a row may remain generating. If terminal publication fails after a successful write, readers can miss the end. Preserve the existing ordering, test these failure paths and avoid promising exactly-once delivery. A later reconciliation job or transactional outbox would address a different problem from clock execution.
 
 ## How MCP fits
 
@@ -323,7 +320,7 @@ Here is a modern request, pretty-printed for reading. A real stdio transport wri
   "params": {
     "_meta": {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-      "io.modelcontextprotocol/clientInfo": { "name": "sse", "version": "0.1.0" },
+      "io.modelcontextprotocol/clientInfo": { "name": "engine", "version": "0.1.0" },
       "io.modelcontextprotocol/clientCapabilities": {}
     },
     "name": "now",
@@ -336,8 +333,8 @@ A response with `id: 42` and `result.isError: true` is a completed RPC reporting
 
 | Identifier | Scope | Example |
 | --- | --- | --- |
-| Reply UUID | Postgres row and Redis stream for the whole turn | One pending assistant reply |
-| Redis entry ID | Browser replay cursor | `Last-Event-ID` |
+| Reply UUID | SQLite row and event stream for the whole turn | One pending assistant reply |
+| Entry ID | IPC replay cursor | `after` |
 | Call index | Stream assembly in one model choice | `0` |
 | Model call ID | Pair assistant call with tool message | `call_1` |
 | JSON-RPC ID | Pair one MCP request with its response | `42` |
@@ -348,12 +345,12 @@ A useful first tool already gives the date, local time, offset, zone and UTC ins
 
 | Question | Source and freshness | Proposed behavior |
 | --- | --- | --- |
-| “What time is it?” | System clock at invocation, no cache | Configure `DEFAULT_TIME_ZONE`, for example `Europe/Warsaw`. Use an explicit requested zone first. Label the zone. If unconfigured, use and label UTC. |
+| “What time is it?” | System clock at invocation, no cache | Use the requested zone or the system zone. If unavailable, fall back to UTC. Label the zone. |
 | “Where am I?” | A user-provided place or permissioned location source | A time zone only determines civil time. Ask for the city when unknown. Avoid IP geolocation and machine identifiers. |
 | “What’s the weather here?” | Separate `get_weather` backed by an approved service | Require an explicit or saved city. Include place, units, observed time, provider and data age. Bound the cache lifetime and report stale or unavailable data. Send only the necessary location to the service. |
 
-If every turn genuinely needs today's date, Rust can inject a dated system context at turn start. That removes a model round for date awareness. Use the callable clock for fresh, zone-specific readings and for learning the full protocol. Recompute observations for “now” even when an old answer is still in chat history. If later adding [working memory](bielik-working-memory.md), keep preferences such as a chosen time zone separate from expiring observations.
+If every turn genuinely needs today's date, Rust can inject a dated system context at turn start. That removes a model round for date awareness. Use the callable clock for fresh, zone-specific readings and for learning the full protocol. Recompute observations for “now” even when an old answer is still in chat history. If later adding working memory, keep preferences such as a chosen time zone separate from expiring observations.
 
-For a weather adapter, use the same domain `Tool` port with provider code in `infrastructure/<provider>/`. Introduce a dedicated `WeatherProvider` domain port if application logic starts combining forecasts, cache policy or providers. Before allowing tools that change external state, add user authorization, durable execution records and idempotency appropriate to the operation. The read-only clock design deliberately does not resume incomplete actions.
+For a weather adapter, use the same domain `Tool` port with the tool in `tools/` and provider code under `infrastructure/`. Introduce a dedicated `WeatherProvider` domain port if application logic starts combining forecasts, cache policy or providers. Before allowing tools that change external state, add user authorization, durable execution records and idempotency appropriate to the operation. The read-only clock design deliberately does not resume incomplete actions.
 
 [Continue to the implementation plan](tool-calling-plan.md)

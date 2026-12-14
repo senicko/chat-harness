@@ -1,15 +1,13 @@
 # Tauri desktop client plan
 
-Replace the native SwiftUI Mac client in `macos/` with a Tauri v2 desktop app built on the existing React client in `client/`. The web client keeps working in the browser; the desktop app is the same code in a native window.
+See the [desktop sidecar plan](desktop-sidecar-plan.md) for engine startup, IPC and inference.
 
 ## Decisions
 
-- **Layout:** Tauri lives in `client/src-tauri/` (standard Tauri layout). The React code in `client/src/` is shared by the browser and the desktop app.
-- **Dev:** `build.devUrl` is `https://localhost` (Caddy), so the app is same origin with the API in development, exactly like the browser. Caddy's local CA is already trusted in the System keychain. No `beforeDevCommand`; `pnpm dev` already runs Vite.
-- **Packaged builds:** the frontend is served by Tauri, not Caddy, so:
-  - API calls use an absolute base from `VITE_API_URL` (default `https://localhost`). Relative `/api` stays when the variable is empty, so the browser build is unchanged. Add it to `.env.example`.
-  - The server adds a CORS layer in `server/src/http/` allowing the Tauri origin (confirm the exact origin, expected `tauri://localhost` on macOS, by running a packaged build). The allowed origins come from `.env` (`CORS_ALLOWED_ORIGINS`), read through the server's existing `Config::from_env`. The reply stream uses `EventSource`, so it needs CORS too.
-  - Routing uses hash history when running inside Tauri (`isTauri()` from `@tauri-apps/api/core`) and browser history otherwise, unless a packaged build shows deep links already fall back to `index.html`.
+- The React app lives in `client/src/` and its native shell lives in `client/src-tauri/`.
+- `pnpm dev` starts Tauri, stages the sidecar executables and loads the UI from Vite on loopback. A packaged build serves the bundled UI through Tauri.
+- Both builds use hash history and Tauri commands and channels.
+
 - **Prefetching:** rely on TanStack Query and the router. No custom prefetch of recent chats.
 - **Accent colour:** use the system accent only if plain CSS (`AccentColor`) gives the user's colour in WKWebView. If it needs any workaround, keep the theme's primary colour.
 - **`macos/`:** leave it untouched. Deleting it is a separate decision.
@@ -38,7 +36,7 @@ If any of these fail and cannot be fixed through the library's props, replace `c
 
 ### 3. Packaged build support
 
-`VITE_API_URL`, the server CORS layer with `CORS_ALLOWED_ORIGINS`, hash history inside Tauri. Done when `pnpm build:desktop` produces an app that lists chats, opens one, sends a prompt and streams the reply.
+Check that `pnpm build` produces an app that lists chats, opens one, sends a prompt and streams the reply.
 
 ### 4. UX carried over from the Mac app
 
@@ -50,7 +48,7 @@ If any of these fail and cannot be fixed through the library's props, replace `c
 
 **Sidebar and window**
 - New Chat sits in the sidebar header and is hidden when the sidebar is collapsed (check what the shadcn sidebar already does).
-- New Chat in a native File menu with ⌘N (Tauri menu API), and the same shortcut handled in the browser if it does not clash with the browser.
+- New Chat in a native File menu with ⌘N (Tauri menu API).
 - New Chat and the chat list are disabled while a prompt is being sent.
 - If the chat list fails to load, show the error with a Retry button in the sidebar instead of failing the whole layout.
 
@@ -67,5 +65,5 @@ If any of these fail and cannot be fixed through the library's props, replace `c
 ## Verification
 
 - `pnpm lint`, `pnpm typecheck`, `pnpm test` at the root, and `cargo build` in `client/src-tauri`.
-- Run the desktop app against the local stack and check each UX item above, in light and dark mode.
+- Run the desktop app with an installed model and check each UX item above, in light and dark mode.
 - Run a packaged build once and confirm it works without the Vite dev server.

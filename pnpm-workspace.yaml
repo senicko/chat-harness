@@ -1,6 +1,6 @@
 packages:
   - client
-  - server
+  - engine
 
 allowBuilds:
   react-native-enriched-markdown: false

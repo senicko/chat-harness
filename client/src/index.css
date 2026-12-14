@@ -125,24 +125,20 @@
     @apply border-border outline-ring/50;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply text-foreground;
   }
   html {
     @apply font-sans;
+    overscroll-behavior-y: none;
   }
 }
 
-[data-native] {
-  overscroll-behavior-y: none;
-}
-
 /* The desktop window draws the macOS sidebar material behind the page. */
-[data-native] body,
-[data-native] [data-slot="sidebar-inner"] {
+[data-slot="sidebar-inner"] {
   background-color: transparent;
 }
 
-[data-native] .transcript-scroller {
+.transcript-scroller {
   overscroll-behavior-y: contain;
 }
 

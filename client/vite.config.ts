@@ -6,7 +6,6 @@ import react, { reactCompilerPreset } from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 
 export default defineConfig({
-  envDir: "..",
   plugins: [
     tanstackRouter({ target: "react", autoCodeSplitting: true }),
     react(),
@@ -20,12 +19,8 @@ export default defineConfig({
     },
   },
   server: {
-    // Caddy reaches the dev server through host.docker.internal
     host: "127.0.0.1",
-    port: 5173,
+    port: 5174,
     strictPort: true,
-    proxy: {
-      "/api": "http://127.0.0.1:3000",
-    },
   },
 })

@@ -5,6 +5,7 @@ use tauri::{
     },
 };
 
+const SETTINGS: &str = "open-settings";
 const NEW_CHAT: &str = "new-chat";
 const NEW_WINDOW: &str = "new-window";
 
@@ -16,8 +17,14 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .accelerator("CmdOrCtrl+Shift+N")
         .build(app)?;
 
+    let settings = MenuItemBuilder::with_id(SETTINGS, "Settings…")
+        .accelerator("CmdOrCtrl+,")
+        .build(app)?;
+
     let application = SubmenuBuilder::new(app, "Chat")
         .about(None)
+        .separator()
+        .item(&settings)
         .separator()
         .services()
         .separator()
@@ -74,7 +81,8 @@ pub fn set_new_chat_enabled(
 pub fn handle(app: &AppHandle, event: MenuEvent) {
     let result = match event.id().as_ref() {
         NEW_WINDOW => open_window(app),
-        NEW_CHAT => open_chat(app),
+        NEW_CHAT => emit_focused(app, NEW_CHAT),
+        SETTINGS => emit_focused(app, SETTINGS),
         _ => return,
     };
 
@@ -86,17 +94,17 @@ pub fn handle(app: &AppHandle, event: MenuEvent) {
     }
 }
 
-fn open_chat(app: &AppHandle) -> tauri::Result<()> {
+fn emit_focused(app: &AppHandle, event: &str) -> tauri::Result<()> {
     for window in app.webview_windows().into_values() {
         if window.is_focused()? {
-            return app.emit_to(EventTarget::webview_window(window.label()), NEW_CHAT, ());
+            return app.emit_to(EventTarget::webview_window(window.label()), event, ());
         }
     }
 
     Ok(())
 }
 
-/// Reuses vacant window labels to restore their saved size and position.
+/// Reuses vacant window labels to restore their saved position.
 fn open_window(app: &AppHandle) -> tauri::Result<()> {
     let mut config = app.config().app.windows[0].clone();
     let mut index = 1;

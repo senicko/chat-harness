@@ -1,73 +1,43 @@
-Simple chat harness for local running models with chat management and multi-client chat streaming backed by Redis Streams.
+# Chat
 
-The repository is a pnpm workspace:
+A macOS chat app for local and remote models. Tauri launches one Rust engine for all windows. Requests and streamed replies travel over private pipes. The engine starts without a listening port, certificates, Docker or a project environment file.
 
-- `server/` is the Rust API.
-- `client/` is the React chat app.
+| Path                       | Purpose                                                         |
+| -------------------------- | --------------------------------------------------------------- |
+| [client/](client/)         | React UI and Tauri shell                                        |
+| [engine/](engine/)         | Rust chat engine, IPC, persistence and inference                |
+| [migrations/](migrations/) | SQLite migrations embedded in the engine and applied on startup |
 
-The macOS app uses the same React client inside a Tauri shell in `client/src-tauri/`.
+## Models
 
-### Development setup
+Open **Settings** from the sidebar or press **⌘,**, then choose **Inference**. Under **On this Mac**, search or filter the catalog and install a model. It offers [Qwen](https://huggingface.co/Qwen) 2.5 to 3.8 from 0.5B to 35B A3B, [Gemma 4](https://huggingface.co/google) E2B to 31B, [Bielik](https://huggingface.co/speakleash) v3.0 from 1.5B to 11B and [SmolLM2 1.7B Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF), from 491 MB to 21.2 GB. A model needs free memory beyond its file size, so files above about 10 GB need a Mac with 32 GB or more. Reasoning is turned off for Qwen 3.5 and later and for Gemma 4. The app shows download progress and verifies the SHA-256 digest before installation. Local chat then works offline. Uninstall a model with its trash button to free the space. The bundled `llama-completion` CLI supports text chat with an 8,192-token context shared by history and the answer. Local models do not call tools.
 
-Requires Node.js 24, pnpm, Rust, and Docker Desktop with Model Runner and host TCP access enabled:
+To use another server, choose **Add endpoint** in the same section. Saved endpoints can be edited later. Opening the picker never contacts a server.
 
-```sh
-docker desktop enable model-runner --tcp 12434
-```
+Choose the default under **New chats**. The picker below the prompt lists installed models and saved endpoints. Changing it affects only the current chat. Stop generation before switching. When changing servers, the app asks before the next send can share completed history and waiting messages. Hiding an endpoint removes it from the library while keeping existing chats connected.
 
-Install [sqlx-cli](https://crates.io/crates/sqlx-cli) for database migrations:
+| Provider                | Requirements                                                                                                                                                                                       |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| On this Mac             | One model download. No Docker or certificate setup.                                                                                                                                                |
+| Docker Model Runner     | DMR with host TCP enabled and the chosen model available. The preset uses `ai/gemma4:26b-a4b-qat`.                                                                                                 |
+| Custom Chat Completions | Full streaming Chat Completions URL and model ID. Use HTTPS for remote endpoints. HTTP works on loopback. The server must accept tool definitions and stream compatible deltas and finish reasons. |
 
-```sh
-cargo install sqlx-cli --no-default-features --features postgres,rustls
-```
-
-Create the env file and install the client dependencies:
-
-```sh
-cp .env.example .env
-pnpm install
-```
-
-Trust the Caddy local CA so HTTPS on `localhost` works without warnings. This is needed once per `caddy_data` volume, after `pnpm services:up` has started Caddy.
-
-macOS:
-
-```sh
-docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt /tmp/root.crt \
-  && sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain /tmp/root.crt
-```
-
-Linux:
-
-```sh
-docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt /tmp/root.crt \
-  && sudo cp /tmp/root.crt /usr/local/share/ca-certificates/caddy-root.crt \
-  && sudo update-ca-certificates
-```
-
-Firefox and some Chrome setups use their own trust store and need `root.crt` imported manually in the browser certificate settings.
-
-Start the whole stack. This starts the compose services (the first run pulls the model), applies migrations, and runs the server and the client:
-
-```sh
-pnpm dev
-```
-
-Open https://localhost. Caddy routes `/api` to the server and everything else to the Vite dev server.
-
-### macOS desktop client
-
-With `pnpm dev` running and the local CA trusted, run `pnpm dev:desktop` in another terminal. The desktop app and browser share chat history.
-
-Run `pnpm build:desktop` to build `client/src-tauri/target/release/bundle/macos/Chat.app`. The packaged app uses the local API at `https://localhost` by default. Keep the services and API running.
+The desktop client stores optional bearer keys in macOS Keychain. Changing endpoints clears the key selection. The app keeps its own SQLite history and model files in `~/Library/Application Support/dev.engine.chat/`. The app leaves external inference servers under your control.
 
 Use Command-N for a new chat, Shift-Command-N for a new window and Command-W to close the focused window.
 
-### Tests
+## Running from source
 
-Repository tests need Postgres from compose. Each test runs against its own throwaway database created through `DATABASE_URL`:
+Install Node.js 24, pnpm, Rust, Xcode Command Line Tools and CMake. From the repository root run `pnpm install`, then `pnpm dev`. The first desktop build downloads the pinned [llama.cpp source](https://github.com/ggml-org/llama.cpp/releases/tag/v1.1.1), verifies its SHA-256 digest and builds the standalone `llama-completion` executable with CMake. Subsequent builds reuse it from `engine/target/llama-cli/`. To build only the Rust engine, run `cargo build --manifest-path engine/Cargo.toml`.
 
-```sh
-docker compose up -d postgres
-pnpm test
-```
+The dev command stages both executables, starts a dedicated Vite instance on `127.0.0.1:5174` and launches Tauri. Restart this command after changes to the engine or migrations.
+
+Use `pnpm build` to build `client/src-tauri/target/release/bundle/macos/Chat.app`. The aliases `pnpm dev:desktop` and `pnpm build:desktop` also work. Users of the packaged app need no separate CLI installation.
+
+See the [desktop sidecar plan](docs/desktop-sidecar-plan.md) for the transports and storage boundaries.
+
+## Checks
+
+Run `pnpm test`, `pnpm lint` and `pnpm typecheck` at the root. Tests use isolated SQLite databases. Tests of outbound inference use temporary loopback endpoints.
+
+After staging the binaries with either desktop command, run `cargo test --manifest-path client/src-tauri/Cargo.toml` for the Tauri bridge. On macOS, `cargo test --manifest-path engine/Cargo.toml --lib -- --ignored` runs the optional Keychain check. It creates and removes a synthetic credential.

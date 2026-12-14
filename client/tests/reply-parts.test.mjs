@@ -5,7 +5,7 @@ import {
   appendPart,
   emptyReply,
   visibleParts,
-} from "../src/routes/_app/chats/$chatId/-utils/reply-parts.ts"
+} from "../src/routes/_app/(chat)/chats/$chatId/-utils/reply-parts.ts"
 
 const running = {
   type: "tool",
@@ -13,6 +13,7 @@ const running = {
   name: "getTime",
   status: "running",
 }
+
 const completed = {
   ...running,
   status: "completed",
@@ -44,6 +45,7 @@ test("coalesces fragments while keeping thoughts on either side of a tool separa
 
 test("replayed tool events update the matching row without duplicating it", () => {
   const failed = { ...running, id: "call_2", status: "failed" }
+
   const reply = [running, completed, failed, completed].reduce(
     appendPart,
     emptyReply
