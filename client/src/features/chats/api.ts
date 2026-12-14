@@ -13,12 +13,26 @@ export interface Chat {
 export type MessageRole = "user" | "assistant"
 export type MessageStatus = "generating" | "completed" | "failed"
 
+export interface ToolActivity {
+  id: string
+  name: string
+  status: "running" | "completed" | "failed"
+  /** Optional plain text supplied for the activity timeline. */
+  result?: string
+}
+
+export type MessagePart =
+  | { type: "reasoning"; text: string }
+  | { type: "text"; text: string }
+  | ({ type: "tool" } & ToolActivity)
+
 export interface Message {
   id: MessageId
   role: MessageRole
   content: string
-  /** What the model thought before writing the content of a reply. */
+  /** Combined reasoning across all rounds of a reply. */
   reasoning: string
+  parts: MessagePart[]
   status: MessageStatus
 }
 
@@ -52,10 +66,7 @@ export function sendMessage(chatId: ChatId, content: string) {
   })
 }
 
-/**
- * URL of the server sent event stream of a reply. Its events are started, reasoning and delta,
- * which append to the reasoning and content, and finished or failed.
- */
+/** Returns the URL of the ordered reply event stream. */
 export function replyEventsUrl(chatId: ChatId, replyId: MessageId) {
   return `${chatUrl(chatId)}/messages/${encodeURIComponent(replyId)}/events`
 }

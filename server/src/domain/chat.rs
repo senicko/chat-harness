@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::llm::Role;
@@ -25,14 +26,47 @@ pub enum MessageStatus {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolStatus {
+    Running,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolActivity {
+    pub id: String,
+    pub name: String,
+    pub status: ToolStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum MessagePart {
+    Reasoning { text: String },
+    Text { text: String },
+    Tool(ToolActivity),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyOutcome {
+    Completed,
+    Failed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     pub id: MessageId,
     pub chat_id: ChatId,
     pub role: Role,
     pub content: String,
-    /// What the model thought before writing the content of a reply. Empty for user messages.
+    /// Combined reasoning across all rounds, empty for user messages.
     pub reasoning: String,
+    /// Ordered reply fragments, empty for messages saved before timeline support.
+    pub parts: Vec<MessagePart>,
     pub status: MessageStatus,
 }
 
@@ -73,12 +107,13 @@ pub trait MessageRepository: Send + Sync {
         reply: &Message,
     ) -> Result<(), InsertExchangeError>;
 
-    /// Stores the final content and reasoning of a generating reply and marks it completed. Fails
-    /// if the reply is not generating.
-    async fn complete(&self, id: MessageId, content: &str, reasoning: &str) -> anyhow::Result<()>;
-
-    /// Marks a generating reply as failed. Fails if the reply is not generating.
-    async fn fail(&self, id: MessageId) -> anyhow::Result<()>;
+    /// Stores ordered parts and final status atomically. Rejects an already closed reply.
+    async fn finish(
+        &self,
+        id: MessageId,
+        parts: &[MessagePart],
+        outcome: ReplyOutcome,
+    ) -> anyhow::Result<()>;
 
     /// Marks every generating reply as failed and returns their ids. Run at startup to release
     /// replies interrupted by a restart.

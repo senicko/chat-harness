@@ -7,13 +7,15 @@ use axum::{
     http::{HeaderValue, Request, StatusCode, header},
 };
 use sse::{
-    application::chat_service::ChatService,
+    application::{
+        chat_service::ChatService, tool_registry::ToolRegistry, turn_runner::TurnRunner,
+    },
     domain::{
         chat::{
             Chat, ChatId, ChatRepository, ChatSummary, InsertExchangeError, Message, MessageId,
-            MessageRepository,
+            MessagePart, MessageRepository, ReplyOutcome,
         },
-        llm::{ChatMessage, LlmProvider, ReplyStream},
+        llm::{LlmProvider, ModelRequest, ReplyStream},
         message_event_log::{EntryId, MessageEvent, MessageEventLog, MessageEventStream},
     },
     http::{AppState, router},
@@ -34,7 +36,10 @@ pub fn app() -> Router {
             chat_service: Arc::new(ChatService::new(
                 Arc::new(EmptyChatRepository),
                 Arc::new(UnusedMessageRepository),
-                Arc::new(UnusedLlmProvider),
+                Arc::new(TurnRunner::new(
+                    Arc::new(UnusedLlmProvider),
+                    ToolRegistry::default(),
+                )),
                 Arc::new(EmptyEventLog),
             )),
         },
@@ -137,11 +142,7 @@ impl MessageRepository for UnusedMessageRepository {
         unimplemented!()
     }
 
-    async fn complete(&self, _: MessageId, _: &str, _: &str) -> anyhow::Result<()> {
-        unimplemented!()
-    }
-
-    async fn fail(&self, _: MessageId) -> anyhow::Result<()> {
+    async fn finish(&self, _: MessageId, _: &[MessagePart], _: ReplyOutcome) -> anyhow::Result<()> {
         unimplemented!()
     }
 
@@ -154,7 +155,7 @@ struct UnusedLlmProvider;
 
 #[async_trait]
 impl LlmProvider for UnusedLlmProvider {
-    async fn stream_chat(&self, _: &[ChatMessage]) -> anyhow::Result<ReplyStream> {
+    async fn stream_chat(&self, _: ModelRequest<'_>) -> anyhow::Result<ReplyStream> {
         unimplemented!()
     }
 }

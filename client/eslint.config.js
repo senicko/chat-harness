@@ -19,6 +19,7 @@ export default defineConfig([
       globals: globals.browser,
     },
     rules: {
+      curly: ["error", "all"],
       "react-refresh/only-export-components": "off",
     },
   },

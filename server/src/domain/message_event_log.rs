@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 
-use super::chat::MessageId;
+use super::chat::{MessageId, ToolActivity};
 
 /// Position of an event in a message stream.
 pub type EntryId = String;
@@ -13,6 +13,7 @@ pub enum MessageEvent {
     Reasoning(String),
     /// Text appended to the content of the message.
     Delta(String),
+    Tool(ToolActivity),
     Finished,
     Failed,
 }

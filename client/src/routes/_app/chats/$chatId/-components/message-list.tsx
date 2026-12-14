@@ -3,6 +3,8 @@ import { CircleAlertIcon } from "lucide-react"
 import { Markdown } from "@/components/markdown"
 import type { Message } from "@/features/chats/api"
 
+import { visibleParts } from "../-utils/reply-parts"
+import { ToolActivityRow } from "./tool-activity"
 import { Thoughts } from "./thoughts"
 
 interface MessageListProps {
@@ -47,16 +49,36 @@ function UserMessage({ content }: { content: string }) {
   )
 }
 
+/** Renders each reasoning segment, tool result and answer in generation order. */
 function AssistantMessage({ message }: { message: Message }) {
   const generating = message.status === "generating"
-  const thinking = generating && message.content === ""
+  const parts = visibleParts(message)
+  const last = parts.at(-1)
+  const waiting =
+    generating && (!last || (last.type === "tool" && last.status !== "running"))
 
   return (
     <div className="flex flex-col gap-2">
-      {(thinking || message.reasoning !== "") && (
-        <Thoughts reasoning={message.reasoning} thinking={thinking} />
-      )}
-      {message.content !== "" && <Markdown markdown={message.content} />}
+      {parts.map((part, index) => {
+        switch (part.type) {
+          case "reasoning": {
+            return (
+              <Thoughts
+                key={index}
+                reasoning={part.text}
+                thinking={generating && part === last}
+              />
+            )
+          }
+          case "tool": {
+            return <ToolActivityRow key={index} {...part} />
+          }
+          case "text": {
+            return <Markdown key={index} markdown={part.text} />
+          }
+        }
+      })}
+      {waiting && <Thoughts reasoning="" thinking />}
       {message.status === "failed" && (
         <p className="flex items-center gap-2 text-sm text-destructive">
           <CircleAlertIcon className="size-4" />

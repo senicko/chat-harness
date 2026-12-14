@@ -1,9 +1,12 @@
 use anyhow::{Context, anyhow, ensure};
 use async_trait::async_trait;
-use sqlx::{FromRow, PgExecutor, PgPool};
+use sqlx::{FromRow, PgExecutor, PgPool, types::Json};
 
 use crate::domain::{
-    chat::{ChatId, InsertExchangeError, Message, MessageId, MessageRepository, MessageStatus},
+    chat::{
+        ChatId, InsertExchangeError, Message, MessageId, MessagePart, MessageRepository,
+        MessageStatus, ReplyOutcome,
+    },
     llm::Role,
 };
 
@@ -26,6 +29,7 @@ struct MessageRow {
     role: String,
     content: String,
     reasoning: String,
+    parts: Json<Vec<MessagePart>>,
     status: String,
 }
 
@@ -39,6 +43,7 @@ impl TryFrom<MessageRow> for Message {
             role: decode_role(&row.role)?,
             content: row.content,
             reasoning: row.reasoning,
+            parts: row.parts.0,
             status: decode_status(&row.status)?,
         })
     }
@@ -48,7 +53,7 @@ impl TryFrom<MessageRow> for Message {
 impl MessageRepository for PostgresMessageRepository {
     async fn find(&self, id: MessageId) -> anyhow::Result<Option<Message>> {
         let row = sqlx::query_as::<_, MessageRow>(
-            "SELECT id, chat_id, role, content, reasoning, status FROM messages WHERE id = $1",
+            "SELECT id, chat_id, role, content, reasoning, parts, status FROM messages WHERE id = $1",
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -58,10 +63,10 @@ impl MessageRepository for PostgresMessageRepository {
         row.map(Message::try_from).transpose()
     }
 
+    /// Lists messages in UUIDv7 creation order.
     async fn list(&self, chat_id: ChatId) -> anyhow::Result<Vec<Message>> {
-        // Version 7 ids sort by creation time.
         let rows = sqlx::query_as::<_, MessageRow>(
-            "SELECT id, chat_id, role, content, reasoning, status FROM messages
+            "SELECT id, chat_id, role, content, reasoning, parts, status FROM messages
              WHERE chat_id = $1
              ORDER BY id",
         )
@@ -96,40 +101,49 @@ impl MessageRepository for PostgresMessageRepository {
         Ok(())
     }
 
-    async fn complete(&self, id: MessageId, content: &str, reasoning: &str) -> anyhow::Result<()> {
+    /// Writes the timeline and its text projections in one conditional update.
+    async fn finish(
+        &self,
+        id: MessageId,
+        parts: &[MessagePart],
+        outcome: ReplyOutcome,
+    ) -> anyhow::Result<()> {
+        let status = match outcome {
+            ReplyOutcome::Completed => "completed",
+            ReplyOutcome::Failed => "failed",
+        };
+
+        let mut content = String::new();
+        let mut reasoning = String::new();
+        for part in parts {
+            match part {
+                MessagePart::Text { text } => {
+                    content.push_str(text);
+                }
+                MessagePart::Reasoning { text } => {
+                    reasoning.push_str(text);
+                }
+                MessagePart::Tool(_) => {}
+            }
+        }
+
         let result = sqlx::query(
-            "UPDATE messages SET content = $2, reasoning = $3, status = 'completed'
+            "UPDATE messages SET content = $2, reasoning = $3, parts = $4, status = $5
              WHERE id = $1 AND status = 'generating'",
         )
         .bind(id)
         .bind(content)
         .bind(reasoning)
+        .bind(Json(parts))
+        .bind(status)
         .execute(&self.pool)
         .await
-        .context("failed to complete message")?;
+        .context("failed to finish message")?;
 
         ensure!(
             result.rows_affected() == 1,
             "message {id} is not generating"
         );
-
-        Ok(())
-    }
-
-    async fn fail(&self, id: MessageId) -> anyhow::Result<()> {
-        let result = sqlx::query(
-            "UPDATE messages SET status = 'failed' WHERE id = $1 AND status = 'generating'",
-        )
-        .bind(id)
-        .execute(&self.pool)
-        .await
-        .context("failed to fail message")?;
-
-        ensure!(
-            result.rows_affected() == 1,
-            "message {id} is not generating"
-        );
-
         Ok(())
     }
 
@@ -148,14 +162,15 @@ async fn insert(
     message: &Message,
 ) -> Result<(), InsertExchangeError> {
     let result = sqlx::query(
-        "INSERT INTO messages (id, chat_id, role, content, reasoning, status)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO messages (id, chat_id, role, content, reasoning, parts, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(message.id)
     .bind(message.chat_id)
     .bind(encode_role(message.role))
     .bind(&message.content)
     .bind(&message.reasoning)
+    .bind(Json(&message.parts))
     .bind(encode_status(message.status))
     .execute(executor)
     .await;

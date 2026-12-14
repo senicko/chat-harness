@@ -9,7 +9,7 @@ use redis::{
 };
 
 use crate::domain::{
-    chat::MessageId,
+    chat::{MessageId, ToolActivity, ToolStatus},
     message_event_log::{EntryId, MessageEvent, MessageEventLog, MessageEventStream},
 };
 
@@ -75,6 +75,7 @@ impl MessageEventLog for RedisMessageEventLog {
             .context("failed to check redis stream")
     }
 
+    /// Reads after the supplied cursor on a dedicated blocking connection until expiry or closure.
     fn read(&self, message_id: MessageId, after: Option<EntryId>) -> MessageEventStream {
         let client = self.redis.client.clone();
         let key = format_stream_key(message_id);
@@ -83,8 +84,6 @@ impl MessageEventLog for RedisMessageEventLog {
         let stream = try_stream! {
             let config = AsyncConnectionConfig::new().set_response_timeout(Some(RESPONSE_TIMEOUT));
 
-            // Because XREAD is a blocking command we need a separate redis connection
-            // to not block the main connection used by other oneshot commands.
             let mut connection = client
                 .get_multiplexed_async_connection_with_config(&config)
                 .await
@@ -135,16 +134,38 @@ fn format_stream_key(message_id: MessageId) -> String {
     format!("message:{message_id}:events")
 }
 
+/// Encodes the public event fields for a single Redis stream entry.
 fn encode_stream_event(event: &MessageEvent) -> Vec<(&'static str, &str)> {
     match event {
         MessageEvent::Started => vec![("type", "started")],
         MessageEvent::Reasoning(text) => vec![("type", "reasoning"), ("text", text)],
         MessageEvent::Delta(text) => vec![("type", "delta"), ("text", text)],
+        MessageEvent::Tool(activity) => {
+            let status = match activity.status {
+                ToolStatus::Running => "running",
+                ToolStatus::Completed => "completed",
+                ToolStatus::Failed => "failed",
+            };
+
+            let mut fields = vec![
+                ("type", "tool"),
+                ("id", activity.id.as_str()),
+                ("name", activity.name.as_str()),
+                ("status", status),
+            ];
+
+            if let Some(result) = &activity.result {
+                fields.push(("result", result.as_str()));
+            }
+
+            fields
+        }
         MessageEvent::Finished => vec![("type", "finished")],
         MessageEvent::Failed => vec![("type", "failed")],
     }
 }
 
+/// Decodes a stored event, including older tool entries without a display result.
 fn decode_stream_event(entry: &StreamId) -> anyhow::Result<MessageEvent> {
     let kind: String = entry.get("type").context("stream entry has no type")?;
 
@@ -156,6 +177,21 @@ fn decode_stream_event(entry: &StreamId) -> anyhow::Result<MessageEvent> {
         "delta" => Ok(MessageEvent::Delta(
             entry.get("text").context("delta entry has no text")?,
         )),
+        "tool" => {
+            let status: String = entry.get("status").context("tool entry has no status")?;
+
+            Ok(MessageEvent::Tool(ToolActivity {
+                result: entry.get("result"),
+                id: entry.get("id").context("tool entry has no id")?,
+                name: entry.get("name").context("tool entry has no name")?,
+                status: match status.as_str() {
+                    "running" => ToolStatus::Running,
+                    "completed" => ToolStatus::Completed,
+                    "failed" => ToolStatus::Failed,
+                    _ => return Err(anyhow!("invalid tool status")),
+                },
+            }))
+        }
         "finished" => Ok(MessageEvent::Finished),
         "failed" => Ok(MessageEvent::Failed),
         other => Err(anyhow!("unknown stream entry type: {other}")),

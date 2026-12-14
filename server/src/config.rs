@@ -7,6 +7,7 @@ use reqwest::Url;
 pub struct Config {
     pub llm_url: Url,
     pub llm_model: String,
+    pub default_time_zone: String,
     pub redis_url: String,
     pub database_url: String,
     /// Origins other than the API's own that may call it, such as the desktop app.
@@ -23,6 +24,8 @@ impl Config {
                 .parse()
                 .context("LLM_URL is not a valid URL")?,
             llm_model: required("LLM_MODEL")?,
+            default_time_zone: env::var("DEFAULT_TIME_ZONE")
+                .unwrap_or_else(|_| "Europe/Warsaw".into()),
             redis_url: required("REDIS_URL")?,
             database_url: required("DATABASE_URL")?,
             cors_allowed_origins: origins("CORS_ALLOWED_ORIGINS")?,

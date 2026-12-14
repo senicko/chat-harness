@@ -3,7 +3,7 @@ use sse::{
     domain::{
         chat::{
             Chat, ChatId, ChatRepository, ChatSummary, InsertExchangeError, Message, MessageId,
-            MessageRepository, MessageStatus,
+            MessagePart, MessageRepository, MessageStatus, ReplyOutcome, ToolActivity, ToolStatus,
         },
         llm::Role,
     },
@@ -38,6 +38,7 @@ fn exchange(chat_id: ChatId, prompt: &str) -> (Message, Message) {
         role: Role::User,
         content: prompt.to_owned(),
         reasoning: String::new(),
+        parts: Vec::new(),
         status: MessageStatus::Completed,
     };
 
@@ -47,6 +48,7 @@ fn exchange(chat_id: ChatId, prompt: &str) -> (Message, Message) {
         role: Role::Assistant,
         content: String::new(),
         reasoning: String::new(),
+        parts: Vec::new(),
         status: MessageStatus::Generating,
     };
 
@@ -83,7 +85,14 @@ async fn chats_are_listed_as_generating_until_reply_finishes(pool: PgPool) {
         }]
     );
 
-    messages.complete(reply.id, "hi", "").await.unwrap();
+    messages
+        .finish(
+            reply.id,
+            &[MessagePart::Text { text: "hi".into() }],
+            ReplyOutcome::Completed,
+        )
+        .await
+        .unwrap();
     assert_eq!(chats.list().await.unwrap(), vec![idle(chat)]);
 }
 
@@ -94,8 +103,22 @@ async fn completed_exchange_is_listed_in_order(pool: PgPool) {
     let (prompt, mut reply) = exchange(chat.id, "hello");
 
     messages.insert_exchange(&prompt, &reply).await.unwrap();
+
+    reply.parts = vec![
+        MessagePart::Reasoning { text: "a ".into() },
+        MessagePart::Tool(ToolActivity {
+            id: "call_1".into(),
+            name: "getTime".into(),
+            status: ToolStatus::Completed,
+            result: None,
+        }),
+        MessagePart::Reasoning {
+            text: "greeting".into(),
+        },
+        MessagePart::Text { text: "hi".into() },
+    ];
     messages
-        .complete(reply.id, "hi", "a greeting")
+        .finish(reply.id, &reply.parts, ReplyOutcome::Completed)
         .await
         .unwrap();
 
@@ -155,8 +178,21 @@ async fn finished_reply_cannot_change(pool: PgPool) {
     let (prompt, reply) = exchange(chat.id, "hello");
 
     messages.insert_exchange(&prompt, &reply).await.unwrap();
-    messages.fail(reply.id).await.unwrap();
+    messages
+        .finish(reply.id, &[], ReplyOutcome::Failed)
+        .await
+        .unwrap();
 
-    assert!(messages.complete(reply.id, "late", "").await.is_err());
-    assert!(messages.fail(reply.id).await.is_err());
+    assert!(
+        messages
+            .finish(reply.id, &[], ReplyOutcome::Completed)
+            .await
+            .is_err()
+    );
+    assert!(
+        messages
+            .finish(reply.id, &[], ReplyOutcome::Failed)
+            .await
+            .is_err()
+    );
 }

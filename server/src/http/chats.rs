@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::domain::{
-    chat::{Chat, ChatId, ChatSummary, Message, MessageId, MessageStatus},
+    chat::{Chat, ChatId, ChatSummary, Message, MessageId, MessagePart, MessageStatus},
     llm::Role,
     message_event_log::{EntryId, MessageEvent},
 };
@@ -80,6 +80,7 @@ struct MessageDto {
     role: RoleDto,
     content: String,
     reasoning: String,
+    parts: Vec<MessagePart>,
     status: StatusDto,
 }
 
@@ -116,6 +117,7 @@ impl From<Message> for MessageDto {
             role,
             content: message.content,
             reasoning: message.reasoning,
+            parts: message.parts,
             status,
         }
     }
@@ -190,12 +192,13 @@ async fn message_events_handler(
     Ok(Sse::new(events).keep_alive(KeepAlive::default()))
 }
 
-// Every event carries JSON data, as browsers drop events without data.
+/// Encodes a browser event with a resumable cursor and a JSON payload, including empty events.
 fn to_sse(entry_id: EntryId, event: MessageEvent) -> Event {
     let (name, data) = match event {
         MessageEvent::Started => ("started", json!({})),
         MessageEvent::Reasoning(text) => ("reasoning", json!({ "text": text })),
         MessageEvent::Delta(text) => ("delta", json!({ "text": text })),
+        MessageEvent::Tool(activity) => ("tool", json!(activity)),
         MessageEvent::Finished => ("finished", json!({})),
         MessageEvent::Failed => ("failed", json!({})),
     };

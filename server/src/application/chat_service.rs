@@ -1,15 +1,15 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use futures_util::StreamExt;
 use tracing::Instrument;
 
+use super::{reply_writer::ReplyWriter, turn_runner::TurnRunner};
 use crate::domain::{
     chat::{
         Chat, ChatId, ChatRepository, ChatSummary, InsertExchangeError, Message, MessageId,
-        MessageRepository, MessageStatus,
+        MessageRepository, MessageStatus, ReplyOutcome,
     },
-    llm::{ChatMessage, LlmProvider, ReplyChunk, Role},
+    llm::{ChatMessage, Role},
     message_event_log::{EntryId, MessageEvent, MessageEventLog, MessageEventStream},
 };
 
@@ -42,7 +42,7 @@ impl From<InsertExchangeError> for ChatError {
 pub struct ChatService {
     chat_repository: Arc<dyn ChatRepository>,
     message_repository: Arc<dyn MessageRepository>,
-    llm_provider: Arc<dyn LlmProvider>,
+    runner: Arc<TurnRunner>,
     event_log: Arc<dyn MessageEventLog>,
 }
 
@@ -50,13 +50,13 @@ impl ChatService {
     pub fn new(
         chat_repository: Arc<dyn ChatRepository>,
         message_repository: Arc<dyn MessageRepository>,
-        llm_provider: Arc<dyn LlmProvider>,
+        runner: Arc<TurnRunner>,
         event_log: Arc<dyn MessageEventLog>,
     ) -> Self {
         Self {
             chat_repository,
             message_repository,
-            llm_provider,
+            runner,
             event_log,
         }
     }
@@ -82,8 +82,7 @@ impl ChatService {
         Ok(self.message_repository.list(chat_id).await?)
     }
 
-    /// Stores the user message and starts generating the reply to it. Returns the reply, whose
-    /// events can be read while it is generating.
+    /// Stores the exchange and returns the pending reply once its event stream exists.
     pub async fn send(&self, chat_id: ChatId, content: String) -> Result<Message, ChatError> {
         self.ensure_chat_exists(chat_id).await?;
 
@@ -95,6 +94,7 @@ impl ChatService {
             role: Role::User,
             content,
             reasoning: String::new(),
+            parts: Vec::new(),
             status: MessageStatus::Completed,
         };
 
@@ -102,8 +102,9 @@ impl ChatService {
             id: MessageId::now_v7(),
             chat_id,
             role: Role::Assistant,
-            content: String::new(), // As the message is not generated yet, keep the reply content empty
+            content: String::new(),
             reasoning: String::new(),
+            parts: Vec::new(),
             status: MessageStatus::Generating,
         };
 
@@ -111,13 +112,16 @@ impl ChatService {
             .insert_exchange(&prompt, &reply)
             .await?;
 
-        // Appended before returning so that the stream exists once the caller knows the id.
         if let Err(e) = self
             .event_log
             .append(reply.id, &MessageEvent::Started)
             .await
         {
-            if let Err(e) = self.message_repository.fail(reply.id).await {
+            if let Err(e) = self
+                .message_repository
+                .finish(reply.id, &[], ReplyOutcome::Failed)
+                .await
+            {
                 tracing::error!(error = format!("{e:#}"), "failed to fail reply");
             }
 
@@ -136,7 +140,7 @@ impl ChatService {
 
         tokio::spawn(
             generate(
-                Arc::clone(&self.llm_provider),
+                Arc::clone(&self.runner),
                 Arc::clone(&self.event_log),
                 Arc::clone(&self.message_repository),
                 reply.id,
@@ -190,30 +194,27 @@ impl ChatService {
     }
 }
 
+/// Persists the outcome of one turn before publishing its terminal event.
 async fn generate(
-    llm_provider: Arc<dyn LlmProvider>,
+    runner: Arc<TurnRunner>,
     event_log: Arc<dyn MessageEventLog>,
     message_repository: Arc<dyn MessageRepository>,
     reply_id: MessageId,
     context: Vec<ChatMessage>,
 ) {
-    let result = stream_reply(
-        llm_provider.as_ref(),
-        event_log.as_ref(),
-        reply_id,
-        &context,
-    )
-    .await;
+    let mut writer = ReplyWriter::new(reply_id, event_log.as_ref());
+    let result = runner.run(context, &mut writer).await;
 
-    // Stored before the terminal event so that the reply is complete once readers see it end.
-    let stored = match &result {
-        Ok(reply) => {
-            message_repository
-                .complete(reply_id, &reply.content, &reply.reasoning)
-                .await
-        }
-        Err(_) => message_repository.fail(reply_id).await,
+    let outcome = if result.is_ok() {
+        ReplyOutcome::Completed
+    } else {
+        writer.fail_pending_tools();
+        ReplyOutcome::Failed
     };
+
+    let stored = message_repository
+        .finish(reply_id, writer.parts(), outcome)
+        .await;
 
     let event = match (&result, &stored) {
         (Ok(_), Ok(())) => MessageEvent::Finished,
@@ -232,37 +233,4 @@ async fn generate(
         Ok(_) => tracing::info!("generation finished"),
         Err(e) => tracing::error!(error = format!("{e:#}"), "generation failed"),
     }
-}
-
-#[derive(Default)]
-struct GeneratedReply {
-    content: String,
-    reasoning: String,
-}
-
-async fn stream_reply(
-    llm_provider: &dyn LlmProvider,
-    event_log: &dyn MessageEventLog,
-    reply_id: MessageId,
-    context: &[ChatMessage],
-) -> anyhow::Result<GeneratedReply> {
-    let mut chunks = llm_provider.stream_chat(context).await?;
-    let mut reply = GeneratedReply::default();
-
-    while let Some(chunk) = chunks.next().await {
-        let event = match chunk? {
-            ReplyChunk::Reasoning(text) => {
-                reply.reasoning.push_str(&text);
-                MessageEvent::Reasoning(text)
-            }
-            ReplyChunk::Content(text) => {
-                reply.content.push_str(&text);
-                MessageEvent::Delta(text)
-            }
-        };
-
-        event_log.append(reply_id, &event).await?;
-    }
-
-    Ok(reply)
 }

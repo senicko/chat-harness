@@ -22,7 +22,8 @@ futures-util = { version = "0.3.34", default-features = false, features = [
 async-trait = "0.1.92"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 thiserror = "2.0.21"
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "derive"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "derive", "json"] }
+jiff = "1.1.1"
 
 [dev-dependencies]
 sqlx = { version = "0.9.1", default-features = false, features = ["macros", "migrate"] }
