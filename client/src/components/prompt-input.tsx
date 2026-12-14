@@ -83,7 +83,7 @@ export function PromptInput({
             textareaRef.current?.focus()
           }}
         >
-          <span aria-hidden className="size-3.5 rounded-[3px] bg-current" />
+          <span aria-hidden className="size-2.5 rounded-xs bg-current" />
         </Button>
       ) : (
         <Button
