@@ -4,14 +4,12 @@
 
 This is a pnpm workspace with two packages.
 
-| Path      | Package                                                   |
-| --------- | --------------------------------------------------------- |
-| `server/` | Rust axum API. Its `package.json` wraps cargo commands     |
-| `client/` | React app built with Vite, TanStack Router and shadcn/ui  |
+| Path | Package |
+| --- | --- |
+| `engine/` | Rust chat engine with private IPC |
+| `client/` | Tauri desktop app built with React, Vite, TanStack Router and shadcn/ui |
 
-Shared infrastructure lives at the root: `compose.yaml`, `conf/Caddyfile` and `.env`. Caddy serves `https://localhost`, routes `/api/*` and `/health` to the server on port 3000 and everything else to the Vite dev server on port 5173.
-
-Run root scripts with pnpm (`pnpm dev`, `pnpm test`, `pnpm lint`, `pnpm typecheck`, `pnpm format`). They fan out to both packages.
+Use `pnpm dev` for Tauri development and `pnpm build` for the packaged app. Both stage the Rust engine and inference CLI. Root scripts `pnpm test`, `pnpm lint`, `pnpm typecheck` and `pnpm format` run across the workspace.
 
 ## Dependencies
 
@@ -19,24 +17,27 @@ Run root scripts with pnpm (`pnpm dev`, `pnpm test`, `pnpm lint`, `pnpm typechec
 
 ## Configuration
 
-Configuration comes from `.env`. Copy `.env.example` and keep the two in sync when you add variables.
+Desktop settings live in the app data directory and credentials in macOS Keychain. SQLite migrations live in the workspace-level `migrations/` directory and run automatically on startup.
 
-## Server architecture
+## Engine architecture
 
-The server follows onion architecture (ports and adapters). Paths below are relative to `server/`.
+The engine follows onion architecture (ports and adapters). Paths below are relative to `engine/`.
 
-| Layer          | Path                             | Responsibility                                                    |
-| -------------- | -------------------------------- | ----------------------------------------------------------------- |
-| Domain         | `src/domain/`                    | Core types and port traits such as `LlmProvider` and `MessageEventLog` |
-| Application    | `src/application/`               | Use cases that orchestrate domain ports                           |
-| Infrastructure | `src/infrastructure/<provider>/` | Adapters that implement domain ports for a specific provider      |
-| HTTP           | `src/http/`                      | axum routes and handlers that call application services           |
+| Layer | Path | Responsibility |
+| --- | --- | --- |
+| Domain | `src/domain/` | Core types and port traits |
+| Application | `src/application/` | Shared chat, queue, turn and model selection use cases |
+| Transport | `src/transport/ipc/` | Private JSON lines, with response types in `transport/wire.rs` |
+| Persistence | `src/infrastructure/persistence/sqlite/` | SQLx repositories for chats, messages and model profiles |
+| Inference | `src/infrastructure/inference/` | Local model installation, llama.cpp CLI, Chat Completions and credentials |
+| Events | `src/infrastructure/events/` | In-memory reply replay log |
+| Tools | `src/tools/` | Implementations of the domain tool port |
 
 Rules:
 
-- Every external service (database, cache, LLM, HTTP API, etc.) MUST be accessed through a trait defined in `src/domain/`, with the provider-specific implementation in `src/infrastructure/<provider>/`.
-- Dependencies point inward. `domain` MUST NOT import from any other layer. `application` depends only on `domain`. `infrastructure` and `http` MUST NOT depend on each other.
-- Application code depends on port traits, never on concrete adapters. Wiring of concrete types happens in `src/main.rs`.
+- Every external service (database, cache, LLM, HTTP API, etc.) MUST be accessed through a trait defined in `src/domain/`, with its implementation grouped by responsibility under `src/infrastructure/`.
+- Dependencies point inward. `domain` MUST NOT import from any other layer. `application` depends only on `domain`. Transport, infrastructure and tools MUST NOT depend on each other.
+- Application code depends on port traits, never on concrete adapters. Wiring of concrete types happens in `src/main.rs`. Additional transports should call the same application services.
 
 ## Client architecture
 
@@ -48,22 +49,25 @@ Paths below are relative to `client/src/`.
 | `features/`     | Features and configuration shared across the app, for example `features/chats/` (API client, queries) |
 | `hooks/`        | Feature agnostic hooks                                                                               |
 | `integrations/` | Third party services. Each one gets an interface and an implementation of it                         |
-| `lib/`          | Small feature agnostic utilities such as `cn` and the HTTP helper                                    |
+| `lib/`          | Small feature agnostic utilities such as `cn`                                    |
 | `routes/`       | TanStack Router file routes                                                                          |
 
 Rules:
 
 - A route that needs its own components, hooks or utilities keeps them next to it in `-components/`, `-hooks/` and `-utils/`. The `-` prefix makes TanStack Router ignore them. Code that a single route uses stays there. Move it up to `features/`, `hooks/` or `components/` only once several parts of the app share it.
+- Put feature-agnostic formatting and display calculations in `client/src/lib/`, even when they have only one caller. Components and hooks call these utilities for unit conversion, display percentages, and text formatting. Keep feature-specific display rules with their feature.
 - Routes are folders with a `route.tsx`. Pathless layouts start with `_`, for example `routes/_app/` holds the sidebar layout.
 - `src/routeTree.gen.ts` is generated by the router plugin. Do not edit it by hand.
-- Server state goes through TanStack Query. Query keys and `queryOptions` live with the feature, and route loaders call `ensureQueryData` with them.
+- Engine state goes through TanStack Query. Query keys and `queryOptions` live with the feature. Use `queryClient.query` for imperative reads. Set `staleTime: "static"` on route loader calls that should reuse cached data and fetch only when the cache is empty.
 - Add shadcn components with `pnpm dlx shadcn@latest add <name>` from `client/`. The project uses the Base UI flavor, so compose with the `render` prop instead of `asChild`.
 - Use the theme tokens (`bg-muted`, `text-muted-foreground`, `var(--foreground)`) instead of raw colors. The palette is shadcn stone and the app follows the system light or dark mode through `prefers-color-scheme`, so use `dark:` variants or tokens instead of a `.dark` class.
 - The React Compiler memoizes components and hooks. Do not add `useMemo` or `useCallback` unless a stable identity is required, for example a callback ref.
 
 ## Code style
 
-- Group statements that perform one logical operation together. Leave one blank line between distinct operations.
+- Separate logical blocks with one blank line, even when a block is a single statement. Consecutive variable declarations that describe or compute the same thing can stay together. A declaration and an immediately following `if` that checks it can also stay together.
+- Consecutive React hooks with simple arguments can share a block. This includes empty argument lists, values, short option objects, and calls such as `useQuery(messagesQueryOptions(chatId))`. Give hooks with multiline configuration or callback bodies their own blocks.
+- Inside a function or callback, give setup, guards, state updates, side effects, and returns their own blocks when they perform distinct operations.
 - Always use curly braces for control flow, including single-line conditions and loop bodies.
 
 ## Code comments

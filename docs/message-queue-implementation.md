@@ -1,6 +1,6 @@
 # Message queue implementation map
 
-This map follows the [queue design](message-queue-plan.md) through the storage, application and UI code. The [queue guide](message-queue.md) describes the HTTP commands.
+This map follows the [queue design](message-queue-plan.md) through the storage, application and UI code. The [queue guide](message-queue.md) describes the IPC commands.
 
 ## Follow one batch through the system
 
@@ -15,11 +15,11 @@ Suppose A is generating, Q1 and Q2 arrive, the user clicks **Send now**, then Q3
 | Assistant B | absent | generating | No |
 | User Q3 | absent | queued | No |
 
-If A finished naturally, its completed text also goes into B. If Q3 arrived before the handoff acquired the chat lock, it would join Q1 and Q2. **The transaction that creates B sets the boundary.** Neither the click time nor the first token of B determines the batch.
+If A finished naturally, its completed text also goes into B. If Q3 arrived before the handoff started its transaction, it would join Q1 and Q2. **The transaction that creates B sets the boundary.** Neither the click time nor the first token of B determines the batch.
 
 ## Storage boundary
 
-The [domain port](../server/src/domain/chat.rs) exposes three operations. The [Postgres adapter](../server/src/infrastructure/postgres/message_repository.rs) locks one chat row with `SELECT … FOR UPDATE` and uses the same transaction for all reads and writes in each operation.
+The [domain port](../engine/src/domain/chat.rs) exposes three operations. The [SQLite adapter](../engine/src/infrastructure/persistence/sqlite/messages.rs) uses a single connection. Each operation runs inside one transaction.
 
 | Operation | Decision |
 | --- | --- |
@@ -27,13 +27,13 @@ The [domain port](../server/src/domain/chat.rs) exposes three operations. The [P
 | `send_now` | Validate that the observed queued row and active reply still match. Return the target ID for interruption, start an idle queue or report a stale command. |
 | `finish_and_advance` | Store the active reply’s parts, projections and final status. Depending on the outcome below, claim all waiting prompts and create one successor in the same transaction. |
 
-The [migration](../server/migrations/20261214000200_queue_messages.sql) backfills positions in UUID order. New positions are allocated within the chat lock. A completed user row has been admitted to a turn. A queued row is visible but has yet to enter model input.
+The [schema](../migrations/0001_desktop.sql) gives each message an integer primary key that records insertion order. A completed user row has been admitted to a turn. A queued row is visible but has yet to enter model input.
 
 ## Cancellation and handoff
 
-[ChatService](../server/src/application/chat_service.rs) delegates generation to [GenerationCoordinator](../server/src/application/generation_coordinator.rs). The coordinator registers a signal before a candidate reply becomes visible. A reservation releases unused registrations. The signal is keyed by both chat and reply ID.
+[ChatService](../engine/src/application/chat_service.rs) delegates generation to [GenerationCoordinator](../engine/src/application/generation_coordinator.rs). The coordinator registers a signal before a candidate reply becomes visible. A reservation releases unused registrations. The signal is keyed by both chat and reply ID.
 
-[TurnRunner](../server/src/application/turn_runner.rs) races stop notifications against provider startup, stream reads and the current tool future. [ReplyWriter](../server/src/application/reply_writer.rs) retains partial parts. The coordinator closes pending tool activities, stores the result, initializes any successor stream, then publishes the previous terminal event.
+[TurnRunner](../engine/src/application/turn_runner.rs) races stop notifications against provider startup, stream reads and the current tool future. [ReplyWriter](../engine/src/application/reply_writer.rs) retains partial parts. The coordinator closes pending tool activities, stores the result, initializes any successor stream, then publishes the previous terminal event.
 
 | Outcome | Stored status | Terminal event | Start waiting batch |
 | --- | --- | --- | --- |
@@ -42,7 +42,7 @@ The [migration](../server/migrations/20261214000200_queue_messages.sql) backfill
 | Send now | interrupted | interrupted | Yes |
 | Failure | failed | failed | No |
 
-Postgres and [Redis](../server/src/infrastructure/redis/message_event_log.rs) commit separately. If a reader sees the next reply before its stream exists, the client retries attachment. If it misses a terminal event, polling during generation reconciles the transcript. A server restart fails abandoned replies and preserves waiting prompts. The process-local signal registry assumes a single API instance.
+SQLite commits and [in-memory event updates](../engine/src/infrastructure/events/memory.rs) happen separately. If a reader sees the next reply before its stream exists, the client retries attachment. If it misses a terminal event, polling during generation reconciles the transcript. An engine restart fails abandoned replies and preserves waiting prompts. A file lock allows one engine per data directory.
 
 ## Client
 
@@ -53,6 +53,6 @@ Postgres and [Redis](../server/src/infrastructure/redis/message_event_log.rs) co
 
 ## Regression checks
 
-Run `pnpm test` with local Postgres available. The [repository tests](../server/tests/postgres.rs) cover races and restart recovery. [Runner tests](../server/tests/turn_runner.rs) stall model startup and stream reads. [Integration tests](../server/tests/tool_turn.rs) cover the paused queue, stale interruption, a blocked tool and natural completion. [Client tests](../client/tests/message-queue.test.mjs) cover stream selection and queue state.
+Run `pnpm test`. The [repository tests](../engine/tests/sqlite.rs) cover races and restart recovery. [Runner tests](../engine/tests/turn_runner.rs) stall model startup and stream reads. [Integration tests](../engine/tests/tool_turn.rs) cover the paused queue, stale interruption, a blocked tool and natural completion. [Client tests](../client/tests/message-queue.test.mjs) cover stream selection and queue state.
 
 For a manual check, start a long reply, type and clear a draft, then queue two messages. Click **Stop generating** and reload. The interrupted reply and both waiting messages should remain visible. Click **Send now** and confirm one new answer starts.

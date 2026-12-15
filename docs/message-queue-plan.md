@@ -1,6 +1,6 @@
 # Queue design decisions
 
-While a reply is generating, the empty composer offers **Stop generating**. Typing a message restores **Send**. Sending queues a follow-up. **Send now** under the queue asks the server to stop the active reply and answer with the new information.
+While a reply is generating, the empty composer offers **Stop generating**. Typing a message restores **Send**. Sending queues a follow-up. **Send now** under the queue asks the engine to stop the active reply and answer with the new information.
 
 See the [implementation map](message-queue-implementation.md) for the Rust interfaces, SQL transactions, cancellation points and React changes.
 
@@ -23,35 +23,35 @@ Excluding the fragment favors corrections. It makes “expand on your second poi
 
 | Approach | What it takes | Main trade-off |
 | --- | --- | --- |
-| React owns the queue | Store waiting prompts per chat. Submit them on a terminal event. Add a server interrupt command. | Smallest prototype. Closing the app stops delivery. Two windows can disagree about who should send. |
-| One in-memory worker per chat | Route commands to a Tokio task that owns a FIFO and the active reply. Expose waiting messages in history. | Continues after navigation. A server restart loses acknowledged messages. Requires worker lifetime management. |
-| **Postgres owns waiting messages** | Add a queued user status, transactional admission and completion, and one in-process stop signal per running reply. | Survives refresh and preserves waiting input across restarts. Requires a migration and concurrency tests. |
+| React owns the queue | Store waiting prompts per chat. Submit them on a terminal event. Add a engine interrupt command. | Smallest prototype. Closing the app stops delivery. Two windows can disagree about who should send. |
+| One in-memory worker per chat | Route commands to a Tokio task that owns a FIFO and the active reply. Expose waiting messages in history. | Continues after navigation. A engine restart loses acknowledged messages. Requires worker lifetime management. |
+| **SQLite owns waiting messages** | Add a queued user status, transactional admission and completion, and one in-process stop signal per running reply. | Survives refresh and preserves waiting input across restarts. Requires a migration and concurrency tests. |
 
-The app uses Postgres. The transcript already needs to display queued messages. Using those rows as the queue gives every client the same history. Redis can keep its existing job of replaying one reply's events.
+The app uses SQLite. The transcript already needs to display queued messages. Using those rows as the queue gives every client the same history. The engine keeps a short-lived in-memory replay log for each reply.
 
 ## What happens when two actions race?
 
 A **round** is one provider request. A **turn** produces one assistant reply, possibly across several rounds and tool calls. The **chat** decides when to start another turn. Each turn gets fixed input, so an extra tool call cannot accidentally pick up a follow-up.
 
-**Submit versus finish.** Both operations lock the chat row. If submission wins, the finishing turn sees the new prompt. If completion wins, submission sees either the next turn or an idle chat. Checking for waiting work before closing a reply in a separate transaction could strand a prompt. The unique index alone only prevents overlapping replies.
+**Submit versus finish.** Both operations run transactions on a single SQLite connection. If submission wins, the finishing turn sees the new prompt. If completion wins, submission sees either the next turn or an idle chat. Checking for waiting work before closing a reply in a separate transaction could strand a prompt. The unique index alone only prevents overlapping replies.
 
 **Stop versus Send now.** Each command targets an assistant ID. The coordinator accepts the first interruption for that ID, records whether to pause or advance, and wakes the turn. When the coordinator removes the registration, further clicks are stale. A late click cannot stop a newer reply.
 
 ## From a correction to the next reply
 
-Here A and B are separate assistant message IDs. The browser can disconnect once the server accepts the correction. Generation and queue processing continue on the server.
+Here A and B are separate assistant message IDs. The UI can unsubscribe once the engine accepts the correction. Generation and queue processing continue while the engine runs.
 
 ```mermaid
 sequenceDiagram
     participant UI as React
     participant C as Chat service and coordinator
-    participant DB as Postgres
+    participant DB as SQLite
     participant R as TurnRunner
-    participant E as Redis event log
+    participant E as In-memory event log
     Note over UI,E: Reply A is streaming
     UI->>C: Submit a correction
     C->>DB: Save queued input Q
-    C-->>UI: 202 Queued Q
+    C-->>UI: Queued Q
     alt Stop generating
         UI->>C: Stop A
         C->>R: Interrupt A and pause the queue

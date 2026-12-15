@@ -10,44 +10,100 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteRouteImport } from './routes/_app/route'
-import { Route as AppIndexRouteImport } from './routes/_app/index'
-import { Route as AppChatsChatIdRouteRouteImport } from './routes/_app/chats/$chatId/route'
+import { Route as AppSettingsRouteRouteImport } from './routes/_app/settings/route'
+import { Route as AppchatIndexRouteImport } from './routes/_app/(chat)/index'
+import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
+import { Route as AppSettingsAppearanceRouteRouteImport } from './routes/_app/settings/appearance/route'
+import { Route as AppSettingsInferenceRouteRouteImport } from './routes/_app/settings/inference/route'
+import { Route as AppchatChatsChatIdRouteRouteImport } from './routes/_app/(chat)/chats/$chatId/route'
 
 const AppRouteRoute = AppRouteRouteImport.update({
   id: '/_app',
   getParentRoute: () => rootRouteImport,
 } as any)
-const AppIndexRoute = AppIndexRouteImport.update({
-  id: '/',
+const AppSettingsRouteRoute = AppSettingsRouteRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => AppRouteRoute,
+} as any)
+const AppchatIndexRoute = AppchatIndexRouteImport.update({
+  id: '/(chat)/',
   path: '/',
   getParentRoute: () => AppRouteRoute,
 } as any)
-const AppChatsChatIdRouteRoute = AppChatsChatIdRouteRouteImport.update({
-  id: '/chats/$chatId',
+const AppSettingsIndexRoute = AppSettingsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppSettingsRouteRoute,
+} as any)
+const AppSettingsAppearanceRouteRoute =
+  AppSettingsAppearanceRouteRouteImport.update({
+    id: '/appearance',
+    path: '/appearance',
+    getParentRoute: () => AppSettingsRouteRoute,
+  } as any)
+const AppSettingsInferenceRouteRoute =
+  AppSettingsInferenceRouteRouteImport.update({
+    id: '/inference',
+    path: '/inference',
+    getParentRoute: () => AppSettingsRouteRoute,
+  } as any)
+const AppchatChatsChatIdRouteRoute = AppchatChatsChatIdRouteRouteImport.update({
+  id: '/(chat)/chats/$chatId',
   path: '/chats/$chatId',
   getParentRoute: () => AppRouteRoute,
 } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof AppIndexRoute
-  '/chats/$chatId': typeof AppChatsChatIdRouteRoute
+  '/': typeof AppchatIndexRoute
+  '/settings': typeof AppSettingsRouteRouteWithChildren
+  '/settings/appearance': typeof AppSettingsAppearanceRouteRoute
+  '/settings/inference': typeof AppSettingsInferenceRouteRoute
+  '/settings/': typeof AppSettingsIndexRoute
+  '/chats/$chatId': typeof AppchatChatsChatIdRouteRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof AppIndexRoute
-  '/chats/$chatId': typeof AppChatsChatIdRouteRoute
+  '/settings/appearance': typeof AppSettingsAppearanceRouteRoute
+  '/settings/inference': typeof AppSettingsInferenceRouteRoute
+  '/': typeof AppchatIndexRoute
+  '/settings': typeof AppSettingsIndexRoute
+  '/chats/$chatId': typeof AppchatChatsChatIdRouteRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteRouteWithChildren
-  '/_app/': typeof AppIndexRoute
-  '/_app/chats/$chatId': typeof AppChatsChatIdRouteRoute
+  '/_app/settings': typeof AppSettingsRouteRouteWithChildren
+  '/_app/settings/appearance': typeof AppSettingsAppearanceRouteRoute
+  '/_app/settings/inference': typeof AppSettingsInferenceRouteRoute
+  '/_app/(chat)/': typeof AppchatIndexRoute
+  '/_app/settings/': typeof AppSettingsIndexRoute
+  '/_app/(chat)/chats/$chatId': typeof AppchatChatsChatIdRouteRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/chats/$chatId'
+  fullPaths:
+    | '/'
+    | '/settings'
+    | '/settings/appearance'
+    | '/settings/inference'
+    | '/settings/'
+    | '/chats/$chatId'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/chats/$chatId'
-  id: '__root__' | '/_app' | '/_app/' | '/_app/chats/$chatId'
+  to:
+    | '/settings/appearance'
+    | '/settings/inference'
+    | '/'
+    | '/settings'
+    | '/chats/$chatId'
+  id:
+    | '__root__'
+    | '/_app'
+    | '/_app/settings'
+    | '/_app/settings/appearance'
+    | '/_app/settings/inference'
+    | '/_app/(chat)/'
+    | '/_app/settings/'
+    | '/_app/(chat)/chats/$chatId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -63,31 +119,76 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/_app/': {
-      id: '/_app/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof AppIndexRouteImport
+    '/_app/settings': {
+      id: '/_app/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof AppSettingsRouteRouteImport
       parentRoute: typeof AppRouteRoute
     }
-    '/_app/chats/$chatId': {
-      id: '/_app/chats/$chatId'
+    '/_app/(chat)/': {
+      id: '/_app/(chat)/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof AppchatIndexRouteImport
+      parentRoute: typeof AppRouteRoute
+    }
+    '/_app/settings/': {
+      id: '/_app/settings/'
+      path: '/'
+      fullPath: '/settings/'
+      preLoaderRoute: typeof AppSettingsIndexRouteImport
+      parentRoute: typeof AppSettingsRouteRoute
+    }
+    '/_app/settings/appearance': {
+      id: '/_app/settings/appearance'
+      path: '/appearance'
+      fullPath: '/settings/appearance'
+      preLoaderRoute: typeof AppSettingsAppearanceRouteRouteImport
+      parentRoute: typeof AppSettingsRouteRoute
+    }
+    '/_app/settings/inference': {
+      id: '/_app/settings/inference'
+      path: '/inference'
+      fullPath: '/settings/inference'
+      preLoaderRoute: typeof AppSettingsInferenceRouteRouteImport
+      parentRoute: typeof AppSettingsRouteRoute
+    }
+    '/_app/(chat)/chats/$chatId': {
+      id: '/_app/(chat)/chats/$chatId'
       path: '/chats/$chatId'
       fullPath: '/chats/$chatId'
-      preLoaderRoute: typeof AppChatsChatIdRouteRouteImport
+      preLoaderRoute: typeof AppchatChatsChatIdRouteRouteImport
       parentRoute: typeof AppRouteRoute
     }
   }
 }
 
+interface AppSettingsRouteRouteChildren {
+  AppSettingsAppearanceRouteRoute: typeof AppSettingsAppearanceRouteRoute
+  AppSettingsInferenceRouteRoute: typeof AppSettingsInferenceRouteRoute
+  AppSettingsIndexRoute: typeof AppSettingsIndexRoute
+}
+
+const AppSettingsRouteRouteChildren: AppSettingsRouteRouteChildren = {
+  AppSettingsAppearanceRouteRoute: AppSettingsAppearanceRouteRoute,
+  AppSettingsInferenceRouteRoute: AppSettingsInferenceRouteRoute,
+  AppSettingsIndexRoute: AppSettingsIndexRoute,
+}
+
+const AppSettingsRouteRouteWithChildren =
+  AppSettingsRouteRoute._addFileChildren(AppSettingsRouteRouteChildren)
+
 interface AppRouteRouteChildren {
-  AppIndexRoute: typeof AppIndexRoute
-  AppChatsChatIdRouteRoute: typeof AppChatsChatIdRouteRoute
+  AppSettingsRouteRoute: typeof AppSettingsRouteRouteWithChildren
+  AppchatIndexRoute: typeof AppchatIndexRoute
+  AppchatChatsChatIdRouteRoute: typeof AppchatChatsChatIdRouteRoute
 }
 
 const AppRouteRouteChildren: AppRouteRouteChildren = {
-  AppIndexRoute: AppIndexRoute,
-  AppChatsChatIdRouteRoute: AppChatsChatIdRouteRoute,
+  AppSettingsRouteRoute: AppSettingsRouteRouteWithChildren,
+  AppchatIndexRoute: AppchatIndexRoute,
+  AppchatChatsChatIdRouteRoute: AppchatChatsChatIdRouteRoute,
 }
 
 const AppRouteRouteWithChildren = AppRouteRoute._addFileChildren(

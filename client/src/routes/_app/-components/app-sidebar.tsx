@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
-import { Link, useParams } from "@tanstack/react-router"
-import { CircleAlertIcon, SquarePenIcon } from "lucide-react"
+import { Link, useMatchRoute, useParams } from "@tanstack/react-router"
+import { CircleAlertIcon, SquarePenIcon, SettingsIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -10,6 +10,7 @@ import {
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarHeader,
+  SidebarFooter,
   SidebarMenu,
   SidebarMenuBadge,
   SidebarMenuButton,
@@ -19,7 +20,6 @@ import {
 } from "@/components/ui/sidebar"
 import type { Chat } from "@/features/chats/api"
 import { chatsQueryOptions } from "@/features/chats/queries"
-import { desktop } from "@/integrations/desktop"
 import { cn } from "@/lib/utils"
 
 import { useIsSending } from "../-hooks/use-is-sending"
@@ -27,6 +27,7 @@ import { useIsSending } from "../-hooks/use-is-sending"
 export function AppSidebar() {
   const { setOpenMobile } = useSidebar()
   const sending = useIsSending()
+  const matchRoute = useMatchRoute()
 
   const closeMobile = () => setOpenMobile(false)
 
@@ -34,10 +35,7 @@ export function AppSidebar() {
     <Sidebar>
       <SidebarHeader
         data-tauri-drag-region
-        className={cn(
-          "h-12 flex-row items-center justify-end",
-          desktop.isNative && "pl-19"
-        )}
+        className="h-12 flex-row items-center justify-end pl-19"
       >
         <Button
           variant="ghost"
@@ -61,6 +59,18 @@ export function AppSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
+      <SidebarFooter>
+        <SidebarMenuButton
+          isActive={!!matchRoute({ to: "/settings", fuzzy: true })}
+          aria-disabled={sending}
+          tabIndex={sending ? -1 : undefined}
+          render={<Link to="/settings" onClick={closeMobile} />}
+          className="text-sidebar-foreground/80 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground aria-disabled:pointer-events-none aria-disabled:opacity-50 dark:hover:bg-background/50 data-active:text-sidebar-foreground data-active:hover:bg-sidebar-accent dark:data-active:bg-background dark:data-active:hover:bg-background"
+        >
+          <SettingsIcon />
+          <span>Settings</span>
+        </SidebarMenuButton>
+      </SidebarFooter>
     </Sidebar>
   )
 }
@@ -140,7 +150,7 @@ function ChatItem({ chat, active, disabled, onNavigate }: ChatItemProps) {
         aria-disabled={disabled}
         tabIndex={disabled ? -1 : undefined}
         className={cn(
-          "hover:bg-sidebar-accent/50 data-active:hover:bg-sidebar-accent dark:hover:bg-background/50 dark:data-active:bg-background dark:data-active:hover:bg-background",
+          "hover:bg-sidebar-accent/50 dark:hover:bg-background/50 data-active:hover:bg-sidebar-accent dark:data-active:bg-background dark:data-active:hover:bg-background",
           chat.generating && "pr-8"
         )}
         render={

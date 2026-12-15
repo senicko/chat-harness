@@ -15,6 +15,7 @@ export function useStickToBottom<T extends HTMLElement>() {
 
   const ref = useCallback((container: T | null) => {
     containerRef.current = container
+
     const content = container?.firstElementChild
     if (!container || !content) {
       return
@@ -27,6 +28,7 @@ export function useStickToBottom<T extends HTMLElement>() {
       if (pinned) {
         jumpingRef.current = false
       }
+
       pinnedRef.current = pinned || jumpingRef.current
       setAtBottom(pinnedRef.current)
     }
@@ -41,16 +43,20 @@ export function useStickToBottom<T extends HTMLElement>() {
       }
     })
 
+    observer.observe(container)
     observer.observe(content)
+
     container.addEventListener("scroll", onScroll, { passive: true })
     container.addEventListener("wheel", onUserScroll, { passive: true })
     container.addEventListener("touchstart", onUserScroll, { passive: true })
 
     return () => {
       observer.disconnect()
+
       container.removeEventListener("scroll", onScroll)
       container.removeEventListener("wheel", onUserScroll)
       container.removeEventListener("touchstart", onUserScroll)
+
       containerRef.current = null
     }
   }, [])
@@ -58,8 +64,10 @@ export function useStickToBottom<T extends HTMLElement>() {
   const scrollToBottom = useCallback(
     ({ animated = false }: { animated?: boolean } = {}) => {
       const container = containerRef.current
+
       pinnedRef.current = true
       setAtBottom(true)
+
       if (!container) {
         return
       }
@@ -67,6 +75,7 @@ export function useStickToBottom<T extends HTMLElement>() {
       const smooth =
         animated &&
         !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+
       jumpingRef.current = smooth
       container.scrollTo({
         top: container.scrollHeight,

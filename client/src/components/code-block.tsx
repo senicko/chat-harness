@@ -15,6 +15,7 @@ interface CodeBlockProps {
 /** A fenced code block with its language, a copy button and syntax highlighting. */
 export function CodeBlock({ code, language }: CodeBlockProps) {
   const [copied, setCopied] = useState(false)
+
   const highlighted = hljs.getLanguage(language)
     ? hljs.highlight(code, { language, ignoreIllegals: true }).value
     : undefined

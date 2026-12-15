@@ -1,8 +1,8 @@
-# Implementation agent handoff
+# Original implementation handoff
 
-Implement the inference and tool side of the [approved plan](tool-calling-plan.md) in this shared checkout. Read AGENTS.md first. Preserve existing user work. The coordinator owns ChatService, timeline types, storage, HTTP, Redis, client and integration. Do not edit those files.
+The original clock work is complete. See the [clock design](tool-calling-plan.md) for the approved behavior and the [engine layout](../AGENTS.md#engine-architecture) for the current boundaries.
 
-- Own server/src/domain/{llm,tool}.rs, application/{turn_runner,tool_registry}.rs, infrastructure/{llama,clock}/, module exports, config.rs, main.rs, Cargo files, clock configuration in both env files and tests for your pieces. Update only the LLM double and runner construction in server/tests/common/mod.rs.
-- Keep Role and ChatMessage for chat history. Expose application::turn_runner::TurnRunner. ChatService::new takes Arc<TurnRunner> in place of its LLM argument. The coordinator provides application::reply_writer::ReplyWriter with async emit(&mut self, event: MessageEvent) -> anyhow::Result<()>. Implement TurnRunner::run(&self, history: Vec<ChatMessage>, writer: &mut ReplyWriter<'_>) -> anyhow::Result<()>. Send Reasoning, Delta and Tool(ToolActivity) events. ToolStatus lives in domain::chat and has Running, Completed, Failed. Only publish a safe display result from ToolOutput on success. Emit no lifecycle events.
-- Use getTime with optional timeZone, configured default Europe/Warsaw, real UTC instant plus IANA local time and offset. Offer tools to Gemma through its existing API. Keep calls sequential, bounded and validated. Preserve direct streaming, ensure a meaningful final answer and keep raw tool data out of public events. Prefer small Rust types and explicit constructor injection.
-- Report constructor signatures and test needs early. Test real wire shapes and failures with offline fixtures and scripted dependencies. Report changes, checks and any remaining limitations. The coordinator will run live services and the desktop test. Do not commit or start servers.
+- [Model requests](../engine/src/domain/llm.rs) and [tool definitions](../engine/src/domain/tool.rs) live in the domain. The [Chat Completions adapter](../engine/src/infrastructure/inference/chat_completions/) parses provider responses.
+- [TurnRunner](../engine/src/application/turn_runner.rs) owns the bounded tool loop. [ReplyWriter](../engine/src/application/reply_writer.rs) records public activity. Keep raw tool calls and observations private to the turn.
+- The [clock](../engine/src/tools/clock.rs) uses an injectable instant and the system time zone. Register new tools in [main.rs](../engine/src/main.rs).
+- Run `pnpm test` to check the scripted rounds, persistence and interruption cases. The [experiment](experiments/clock-tool.mjs) exercises Docker Model Runner separately.

@@ -1,0 +1,431 @@
+use axum::{Json, Router, routing::post};
+use engine::application::inference::validate_endpoint;
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdout, Command},
+    time::timeout,
+};
+use uuid::Uuid;
+
+struct Directory(PathBuf);
+impl Directory {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("chat-test-{}", Uuid::now_v7())))
+    }
+}
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Session {
+    child: Child,
+    output: Lines<BufReader<ChildStdout>>,
+}
+
+impl Session {
+    async fn start(path: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_engine"))
+            .args(["--transport", "stdio"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut session = Self { child, output };
+        assert_eq!(session.read().await, json!({"type":"ready","version":1}));
+        session
+    }
+
+    async fn read(&mut self) -> Value {
+        let line = timeout(Duration::from_secs(8), self.output.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = Uuid::now_v7();
+        let frame = json!({"id":id,"method":method,"params":params});
+        self.child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(format!("{frame}\n").as_bytes())
+            .await
+            .unwrap();
+        let response = self.read().await;
+        assert_eq!(response["id"], json!(id), "{response}");
+        response
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        let response = self.request(method, params).await;
+        assert_eq!(response["type"], "result", "{response}");
+        response["value"].clone()
+    }
+
+    async fn configure(&mut self, endpoint: &str, model: &str) -> (Value, Value) {
+        let edit =
+            json!({"provider":"custom","endpoint":endpoint,"model":model,"makeDefault":true});
+        let settings = self.call("addEndpoint", edit).await;
+        let chat = self
+            .call(
+                "createChat",
+                json!({"title":model,"revision":settings["revision"]}),
+            )
+            .await;
+        (chat["id"].clone(), settings["revision"].clone())
+    }
+
+    async fn close(mut self) {
+        drop(self.child.stdin.take());
+        assert!(
+            timeout(Duration::from_secs(5), self.child.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+async fn endpoint(name: &'static str) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = Router::new().route(
+        "/generate",
+        post(move |Json(body): Json<Value>| async move {
+            assert_eq!(body["model"], name);
+            assert!(body.get("chat_template_kwargs").is_none());
+            let messages = body["messages"].as_array().unwrap();
+            let prompt = &messages.last().unwrap()["content"];
+            if prompt == "follow up" {
+                assert_eq!(name, "beta");
+                assert_eq!(
+                    &messages[1..],
+                    &[
+                        json!({"role":"user","content":"hello"}),
+                        json!({"role":"assistant","content":"alpha"}),
+                        json!({"role":"user","content":"follow up"}),
+                    ]
+                );
+            }
+            if prompt == "wait" {
+                std::future::pending::<()>().await;
+            }
+            let frame = json!({"choices":[{"delta":{"content":name},"finish_reason":"stop"}]});
+            format!("data: {frame}\n\ndata: [DONE]\n\n")
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{addr}/generate")
+}
+
+#[tokio::test]
+async fn ipc_distinguishes_invalid_and_missing_chats() {
+    let dir = Directory::new();
+    let mut session = Session::start(&dir.0).await;
+    assert_eq!(session.call("listChats", json!({})).await, json!([]));
+
+    for (chat, code) in [
+        ("invalid".to_owned(), "invalid"),
+        (Uuid::now_v7().to_string(), "notFound"),
+    ] {
+        let response = session
+            .request("listMessages", json!({"chatId":chat}))
+            .await;
+        assert_eq!(response["code"], code);
+    }
+
+    session.close().await;
+}
+
+#[tokio::test]
+async fn each_chat_streams_from_its_own_endpoint_and_replays_after_a_cursor() {
+    let dir = Directory::new();
+    let mut session = Session::start(&dir.0).await;
+    session
+        .child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"invalid\n")
+        .await
+        .unwrap();
+    assert_eq!(session.read().await["code"], "invalid");
+    let a = session.configure(&endpoint("alpha").await, "alpha").await;
+    let b = session.configure(&endpoint("beta").await, "beta").await;
+    for ((chat, revision), name) in [(&a, "alpha"), (&b, "beta")] {
+        let prompt = json!({"chatId":chat,"revision":revision,"clientRequestId":Uuid::now_v7(),"content":"hello"});
+        let reply = session.call("sendMessage", prompt.clone()).await;
+        assert_eq!(reply["status"], "generating");
+        let subscription = json!({"chatId":chat,"replyId":reply["id"],"subscriptionId":"window-1"});
+        session.call("subscribe", subscription.clone()).await;
+        let start = session.read().await;
+        assert_eq!(start["event"], "started");
+        assert_eq!(session.read().await["data"]["text"], name);
+        assert_eq!(session.read().await["event"], "finished");
+        let mut resume = subscription;
+        resume["after"] = start["entryId"].clone();
+        session.call("subscribe", resume).await;
+        assert_eq!(session.read().await["data"]["text"], name);
+        assert_eq!(session.read().await["event"], "finished");
+        session.call("sendMessage", prompt).await;
+        let history = session.call("listMessages", json!({"chatId":chat})).await;
+        assert_eq!(history.as_array().unwrap().len(), 2);
+        assert_eq!(history[1]["content"], name);
+    }
+    session.close().await;
+
+    let mut session = Session::start(&dir.0).await;
+    assert_eq!(
+        session.call("getInference", json!({"chatId":a.0})).await["revision"],
+        a.1
+    );
+    assert_eq!(
+        session.call("getInference", json!({})).await["revision"],
+        b.1
+    );
+    session.close().await;
+}
+
+#[tokio::test]
+async fn switching_models_forwards_only_the_selected_chats_completed_history() {
+    let dir = Directory::new();
+    let mut session = Session::start(&dir.0).await;
+    let (chat, alpha) = session.configure(&endpoint("alpha").await, "alpha").await;
+    let (_, beta) = session.configure(&endpoint("beta").await, "beta").await;
+    for (revision, content, answer) in [(&alpha, "hello", "alpha"), (&beta, "follow up", "beta")] {
+        if revision == &beta {
+            session
+                .call(
+                    "chooseModel",
+                    json!({"chatId":chat,"expected":alpha,"revision":beta}),
+                )
+                .await;
+        }
+        let reply = session.call("sendMessage",json!({"chatId":chat,"revision":revision,"content":content,"clientRequestId":Uuid::now_v7()})).await;
+        session
+            .call(
+                "subscribe",
+                json!({"chatId":chat,"replyId":reply["id"],"subscriptionId":"window"}),
+            )
+            .await;
+        assert_eq!(session.read().await["event"], "started");
+        assert_eq!(session.read().await["data"]["text"], answer);
+        assert_eq!(session.read().await["event"], "finished");
+    }
+    session.close().await;
+}
+
+#[tokio::test]
+async fn the_library_only_offers_verified_models_and_preserves_chat_selections() {
+    let dir = Directory::new();
+    let mut session = Session::start(&dir.0).await;
+    let items = session.call("listModels", json!({})).await;
+    let models = items.as_array().unwrap();
+    assert_eq!(models.len(), 22);
+    assert!(
+        models
+            .iter()
+            .all(|m| m["status"]["state"] == "missing" && m["size"].as_u64().unwrap() > 0)
+    );
+    session
+        .call("uninstallModel", json!({"model":models[0]["model"]}))
+        .await;
+    assert_eq!(
+        session
+            .request("uninstallModel", json!({"model":"Unknown"}))
+            .await["code"],
+        "invalid"
+    );
+    let local = &models[0]["revision"];
+    let missing = json!({"expected":local, "revision":local});
+    assert_eq!(
+        session.request("chooseModel", missing).await["code"],
+        "invalid"
+    );
+    assert_eq!(
+        session
+            .request("installModel", json!({"model":"unknown"}))
+            .await["code"],
+        "invalid"
+    );
+
+    let url = endpoint("alpha").await;
+    let mut add = json!({"provider":"custom","endpoint":"http://example.com/generate","model":"alpha","makeDefault":true});
+    assert_eq!(
+        session.request("addEndpoint", add.clone()).await["code"],
+        "invalid"
+    );
+    assert_eq!(session.call("listModels", json!({})).await, items);
+
+    let (chat, alpha) = session.configure(&url, "alpha").await;
+    add["endpoint"] = json!(url);
+    assert_eq!(session.request("addEndpoint", add).await["code"], "invalid");
+    let (_, beta) = session.configure(&endpoint("beta").await, "beta").await;
+    let change = json!({"expected":beta,"revision":alpha});
+    session.call("chooseModel", change.clone()).await;
+    assert_eq!(
+        session.request("chooseModel", change).await["code"],
+        "conflict"
+    );
+    let select = json!({"expected":alpha,"revision":beta,"chatId":chat});
+    session.call("chooseModel", select).await;
+    assert_eq!(
+        session.call("getInference", json!({})).await["revision"],
+        alpha
+    );
+    session.call("hideModel", json!({"revision":beta})).await;
+    let library = session.call("listModels", json!({})).await;
+    assert_eq!(library.as_array().unwrap().len(), 23);
+    assert_eq!(library[22]["revision"], alpha);
+    assert_eq!(library[22]["status"]["state"], "ready");
+    assert_eq!(
+        session.call("getInference", json!({"chatId":chat})).await["revision"],
+        beta
+    );
+    assert_eq!(
+        session
+            .request("createChat", json!({"revision":beta,"title":"stale"}))
+            .await["code"],
+        "conflict"
+    );
+    session.close().await;
+}
+
+#[tokio::test]
+async fn editing_an_endpoint_replaces_it_and_moves_chats_only_to_the_same_url() {
+    let dir = Directory::new();
+    let mut session = Session::start(&dir.0).await;
+    let url = endpoint("alpha").await;
+    let (chat, alpha) = session.configure(&url, "alpha").await;
+
+    let renamed = json!({"revision":alpha,"provider":"custom","endpoint":url,"model":"alpha"});
+    let same_url = session.call("updateEndpoint", renamed.clone()).await;
+    assert_ne!(same_url["revision"], alpha);
+    assert_eq!(
+        session.request("updateEndpoint", renamed).await["code"],
+        "invalid"
+    );
+    assert_eq!(
+        session.call("getInference", json!({"chatId":chat})).await["revision"],
+        same_url["revision"]
+    );
+    assert_eq!(
+        session.call("getInference", json!({})).await["revision"],
+        same_url["revision"]
+    );
+
+    let moved = endpoint("alpha").await;
+    let edit = json!({"revision":same_url["revision"],"provider":"custom","endpoint":moved,"model":"alpha"});
+    let new_url = session.call("updateEndpoint", edit).await;
+    assert_eq!(
+        session.call("getInference", json!({"chatId":chat})).await["revision"],
+        same_url["revision"]
+    );
+    assert_eq!(
+        session.call("getInference", json!({})).await["revision"],
+        new_url["revision"]
+    );
+
+    let library = session.call("listModels", json!({})).await;
+    let external: Vec<_> = library
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["provider"] != "local")
+        .collect();
+    assert_eq!(external.len(), 1);
+    assert_eq!(external[0]["revision"], new_url["revision"]);
+
+    let broken = json!({"revision":new_url["revision"],"provider":"custom","endpoint":"http://example.com/generate","model":"alpha"});
+    assert_eq!(
+        session.request("updateEndpoint", broken).await["code"],
+        "invalid"
+    );
+    assert_eq!(session.call("listModels", json!({})).await, library);
+    session.close().await;
+}
+
+#[tokio::test]
+async fn stop_pauses_and_recovery_preserves_the_queue() {
+    let dir = Directory::new();
+    let mut session = Session::start(&dir.0).await;
+    let url = endpoint("alpha").await;
+    let (chat, revision) = session.configure(&url, "alpha").await;
+    let prompt = || json!({"chatId":chat,"revision":revision,"clientRequestId":Uuid::now_v7(),"content":"wait"});
+    let active = session.call("sendMessage", prompt()).await;
+    let queued = session.call("sendMessage", prompt()).await;
+    assert_eq!(queued["status"], "queued");
+    let (_, other) = session.configure(&endpoint("beta").await, "beta").await;
+    let edit = json!({"chatId":chat,"expected":revision,"revision":other});
+    assert_eq!(
+        session.request("chooseModel", edit.clone()).await["code"],
+        "conflict"
+    );
+    let target = json!({"chatId":chat,"replyId":active["id"]});
+    session.call("stopReply", target).await;
+    session
+        .call(
+            "subscribe",
+            json!({"chatId":chat,"replyId":active["id"],"subscriptionId":"s"}),
+        )
+        .await;
+    assert_eq!(session.read().await["event"], "started");
+    assert_eq!(session.read().await["event"], "interrupted");
+    let saved = session.call("chooseModel", edit.clone()).await;
+    assert_eq!(
+        session.request("chooseModel", edit).await["code"],
+        "conflict"
+    );
+    assert_eq!(
+        session.request("sendMessage", prompt()).await["code"],
+        "conflict"
+    );
+    let resume = json!({"chatId":chat,"revision":saved["revision"],"queuedId":queued["id"]});
+    assert_eq!(session.call("sendNow", resume).await["action"], "started");
+    let mut next = prompt();
+    next["revision"] = saved["revision"].clone();
+    session.call("sendMessage", next).await;
+    session.child.kill().await.unwrap();
+
+    let mut session = Session::start(&dir.0).await;
+    let history = session.call("listMessages", json!({"chatId":chat})).await;
+    assert_eq!(history[3]["status"], "failed");
+    assert_eq!(history[4]["status"], "queued");
+    session.close().await;
+}
+
+#[test]
+fn accepts_only_loopback_http_and_clean_https_endpoints() {
+    for endpoint in [
+        "http://localhost:12434/generate",
+        "http://127.0.0.1:5000",
+        "http://[::1]:8000",
+        "https://example.org/api",
+    ] {
+        assert!(validate_endpoint(endpoint).is_ok());
+    }
+    for endpoint in [
+        "http://localhost.example.org",
+        "ftp://localhost",
+        "https://key@example.org",
+        "https://example.org/?key=test",
+        "https://example.org/#fragment",
+    ] {
+        assert!(validate_endpoint(endpoint).is_err());
+    }
+}

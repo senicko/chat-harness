@@ -29,6 +29,7 @@ export function PromptInput({
   className,
 }: PromptInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
   const empty = value.trim() === ""
   const canSubmit = !disabled && !empty
 
@@ -39,6 +40,7 @@ export function PromptInput({
       !event.nativeEvent.isComposing
     ) {
       event.preventDefault()
+
       event.currentTarget.form?.requestSubmit()
     }
   }
@@ -48,13 +50,15 @@ export function PromptInput({
       aria-label="Send a message"
       onSubmit={(event) => {
         event.preventDefault()
+
         if (canSubmit) {
           onSubmit()
+
           textareaRef.current?.focus()
         }
       }}
       className={cn(
-        "flex items-end gap-2 rounded-[1.75rem] border bg-background p-2 pl-5 shadow-sm transition-[color,box-shadow] focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50",
+        "flex items-end gap-2 rounded-2xl border bg-background p-1.5 pl-4 shadow-sm transition-[color,box-shadow] focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/10",
         className
       )}
     >
@@ -67,19 +71,20 @@ export function PromptInput({
         placeholder={placeholder}
         autoFocus={autoFocus}
         rows={1}
-        className="max-h-52 min-h-9 resize-none rounded-none border-0 bg-transparent px-0 py-1.5 text-[15px]/[22px] shadow-none focus-visible:ring-0 md:py-1.5 md:text-[15px]/[22px] dark:bg-transparent"
+        className="max-h-52 min-h-8 resize-none rounded-none border-0 bg-transparent px-0 py-1 text-[15px]/[22px] shadow-none focus-visible:ring-0 md:py-1 md:text-[15px]/[22px] dark:bg-transparent"
       />
       {onStop && empty ? (
         <Button
           key="stop"
           type="button"
-          size="icon-lg"
+          size="icon"
           aria-label="Stop generating"
           title="Stop generating"
           className="rounded-full bg-secondary text-foreground hover:bg-muted dark:bg-primary dark:text-background dark:hover:bg-primary/80"
           disabled={disabled}
           onClick={() => {
             onStop()
+
             textareaRef.current?.focus()
           }}
         >
@@ -89,9 +94,9 @@ export function PromptInput({
         <Button
           key="send"
           type="submit"
-          size="icon-lg"
+          size="icon"
           aria-label="Send"
-          className="rounded-full"
+          className="mb-px rounded-full disabled:bg-transparent disabled:text-muted-foreground"
           disabled={!canSubmit}
         >
           <ArrowUpIcon />

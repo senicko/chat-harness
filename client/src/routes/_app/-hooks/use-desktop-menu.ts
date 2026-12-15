@@ -16,8 +16,22 @@ export function useDesktopMenu() {
     }
   })
 
+  const openSettings = useEffectEvent(() => {
+    if (!sending) {
+      void navigate({ to: "/settings" })
+    }
+  })
+
   useEffect(() => {
     const subscription = desktop.onNewChat(openChat)
+
+    return () => {
+      void subscription.then((unlisten) => unlisten())
+    }
+  }, [])
+
+  useEffect(() => {
+    const subscription = desktop.onSettings(openSettings)
 
     return () => {
       void subscription.then((unlisten) => unlisten())
@@ -30,6 +44,7 @@ export function useDesktopMenu() {
     }
 
     syncMenu()
+
     window.addEventListener("focus", syncMenu)
 
     return () => window.removeEventListener("focus", syncMenu)

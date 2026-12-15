@@ -1,5 +1,4 @@
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar"
-import { desktop } from "@/integrations/desktop"
 import { cn } from "@/lib/utils"
 
 interface PageHeaderProps {
@@ -9,8 +8,7 @@ interface PageHeaderProps {
 
 export function PageHeader({ title, className }: PageHeaderProps) {
   const { isMobile, state } = useSidebar()
-  const besideTrafficLights =
-    desktop.isNative && (isMobile || state === "collapsed")
+  const besideTrafficLights = isMobile || state === "collapsed"
 
   return (
     <header
