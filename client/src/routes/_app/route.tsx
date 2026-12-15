@@ -53,7 +53,7 @@ function AppLayout() {
     >
       <AppSidebar />
       <SidebarResizeHandle {...sidebarWidth} />
-      <SidebarInset className="min-h-0 has-data-[slot=pdf-viewer]:bg-transparent">
+      <SidebarInset className="min-h-0 min-w-0 has-data-[slot=pdf-viewer]:bg-transparent">
         <Outlet />
       </SidebarInset>
     </SidebarProvider>
