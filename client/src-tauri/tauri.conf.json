@@ -26,20 +26,43 @@
         "transparent": true,
         "windowEffects": {
           "effects": ["sidebar"],
-          "state": "followsWindowActiveState"
+          "state": "followsWindowActiveState",
+          "radius": 6
         }
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self' 'wasm-unsafe-eval'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob:",
+        "font-src": "'self' data:",
+        "connect-src": "'self' ipc: http://ipc.localhost",
+        "worker-src": "'self' blob:",
+        "object-src": "'none'",
+        "frame-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      },
+      "dangerousDisableAssetCspModification": ["style-src"]
     },
     "macOSPrivateApi": true
   },
   "bundle": {
     "active": true,
     "targets": ["app"],
-    "externalBin": ["binaries/engine", "binaries/llama-completion"],
-    "resources": { "binaries/llama.cpp-LICENSE": "llama.cpp-LICENSE" },
+    "externalBin": [
+      "binaries/engine",
+      "binaries/llama-server",
+      "binaries/sqlite-vector"
+    ],
+    "resources": {
+      "../../LICENSE.txt": "LICENSE.txt",
+      "binaries/llama.cpp-LICENSE": "llama.cpp-LICENSE",
+      "binaries/boringssl-LICENSE": "boringssl-LICENSE",
+      "binaries/sqlite-vector-LICENSE.md": "sqlite-vector-LICENSE.md"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

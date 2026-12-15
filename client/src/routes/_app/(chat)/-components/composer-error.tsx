@@ -3,18 +3,22 @@ import { CircleAlertIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
-interface ComposerErrorProps {
+export interface ComposerErrorProps {
   message: string
-  onReload: () => void
-  reloading?: boolean
+  /** Label of the button, such as Reload or Dismiss. */
+  actionLabel: string
+  onAction: () => void
+  /** Disables the button while its action runs. */
+  actionPending?: boolean
   className?: string
 }
 
-/** An error shown next to the prompt field, with a button that loads the chat again. */
+/** An error shown next to the prompt field, with a button that retries or dismisses it. */
 export function ComposerError({
   message,
-  onReload,
-  reloading = false,
+  actionLabel,
+  onAction,
+  actionPending = false,
   className,
 }: ComposerErrorProps) {
   return (
@@ -30,10 +34,10 @@ export function ComposerError({
       <Button
         variant="outline"
         size="sm"
-        onClick={onReload}
-        disabled={reloading}
+        onClick={onAction}
+        disabled={actionPending}
       >
-        Reload
+        {actionLabel}
       </Button>
     </div>
   )

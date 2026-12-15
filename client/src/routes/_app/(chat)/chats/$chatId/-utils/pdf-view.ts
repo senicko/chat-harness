@@ -1,0 +1,72 @@
+import type { PdfOutlineItem } from "@/integrations/pdf"
+
+/** How pages are laid out. A zoom of 1 fits the pages to the available width. */
+export interface PdfView {
+  zoom: number
+  spread: boolean
+  /** Shows pages as light content on dark paper while the system uses dark mode. */
+  invert: boolean
+}
+
+export const DEFAULT_PDF_VIEW: PdfView = {
+  zoom: 1,
+  spread: false,
+  invert: true,
+}
+
+export const MIN_ZOOM = 0.5
+export const MAX_ZOOM = 4
+
+const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4]
+
+const EPSILON = 0.001
+
+export function clampZoom(zoom: number) {
+  return Math.min(Math.max(zoom, MIN_ZOOM), MAX_ZOOM)
+}
+
+/** The next preset zoom above the current one. */
+export function zoomIn(zoom: number) {
+  return ZOOM_STEPS.find((step) => step > zoom + EPSILON) ?? MAX_ZOOM
+}
+
+/** The next preset zoom below the current one. */
+export function zoomOut(zoom: number) {
+  return ZOOM_STEPS.findLast((step) => step < zoom - EPSILON) ?? MIN_ZOOM
+}
+
+/** Page numbers grouped into rows of one, or of two in a spread. */
+export function pageRows(pageCount: number, spread: boolean) {
+  const size = spread ? 2 : 1
+  const rows: number[][] = []
+
+  for (let first = 1; first <= pageCount; first += size) {
+    rows.push(
+      Array.from(
+        { length: Math.min(size, pageCount - first + 1) },
+        (_, index) => first + index
+      )
+    )
+  }
+
+  return rows
+}
+
+/** The last entry, in reading order, that starts at or before the given page. */
+export function activeOutlineItem(items: PdfOutlineItem[], page: number) {
+  let active: PdfOutlineItem | undefined
+
+  const visit = (entries: PdfOutlineItem[]) => {
+    for (const entry of entries) {
+      if (entry.pageNumber !== undefined && entry.pageNumber <= page) {
+        active = entry
+      }
+
+      visit(entry.items)
+    }
+  }
+
+  visit(items)
+
+  return active
+}

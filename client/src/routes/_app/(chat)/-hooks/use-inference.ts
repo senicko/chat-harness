@@ -1,30 +1,33 @@
+import { useSyncExternalStore } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+
+import { chooseModel, type Selection } from "@/features/inference/api"
+import { newChatModel, pickable } from "@/features/inference/models"
 import {
-  chooseModel,
-  inferenceOptions,
-  libraryOptions,
-  newChatModel,
-  type Selection,
-} from "@/features/chats/inference"
+  inferenceQueryOptions,
+  modelsQueryOptions,
+} from "@/features/inference/queries"
+import { createStore } from "@/lib/store"
 
-const draftKey = ["new-chat-selection"] as const
+/** The model picked on the new chat page, kept until a chat starts with it. */
+const newChatSelection = createStore<Selection | null>(null)
 
+/**
+ * The model a chat uses, or the one a new chat will use without a chat ID, with the models it can switch to.
+ * Switching saves the choice of an existing chat and only remembers it for a new chat.
+ */
 export function useInference(chatId?: string) {
   const client = useQueryClient()
 
-  const options = inferenceOptions(chatId)
+  const options = inferenceQueryOptions(chatId)
   const saved = useQuery(options)
-  const library = useQuery(libraryOptions)
+  const library = useQuery(modelsQueryOptions())
+  const draft = useSyncExternalStore(
+    newChatSelection.subscribe,
+    newChatSelection.get
+  )
 
-  const { data: draft } = useQuery<Selection | null>({
-    queryKey: draftKey,
-    queryFn: () => null,
-    enabled: false,
-    gcTime: Infinity,
-  })
-
-  let ready: Selection[] =
-    library.data?.filter((item) => item.status.state === "ready") ?? []
+  let ready: Selection[] = pickable(library.data)
 
   const current = chatId ? saved.data : (draft ?? saved.data)
   if (
@@ -54,8 +57,13 @@ export function useInference(chatId?: string) {
       item: Selection
       expected: string
     }) => (chatId ? chooseModel(item.revision, expected, chatId) : item),
-    onSuccess: (value) =>
-      client.setQueryData(chatId ? options.queryKey : draftKey, value),
+    onSuccess: (value) => {
+      if (chatId) {
+        client.setQueryData(options.queryKey, value)
+      } else {
+        newChatSelection.set(value)
+      }
+    },
   })
 
   return {
@@ -63,12 +71,19 @@ export function useInference(chatId?: string) {
     current,
     ready,
     change,
+    picker: {
+      selection,
+      current,
+      models: ready,
+      onChange: change.mutate,
+      changing: change.isPending,
+    },
     pinDraft: () => {
       if (!draft && selection) {
-        client.setQueryData(draftKey, selection)
+        newChatSelection.set(selection)
       }
     },
-    reset: () => client.setQueryData(draftKey, null),
+    reset: () => newChatSelection.set(null),
     unavailable: !selection,
     error: saved.error ?? library.error ?? change.error,
     reload: () => {

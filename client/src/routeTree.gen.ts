@@ -14,6 +14,7 @@ import { Route as AppSettingsRouteRouteImport } from './routes/_app/settings/rou
 import { Route as AppchatIndexRouteImport } from './routes/_app/(chat)/index'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
 import { Route as AppSettingsAppearanceRouteRouteImport } from './routes/_app/settings/appearance/route'
+import { Route as AppSettingsArchiveRouteRouteImport } from './routes/_app/settings/archive/route'
 import { Route as AppSettingsInferenceRouteRouteImport } from './routes/_app/settings/inference/route'
 import { Route as AppchatChatsChatIdRouteRouteImport } from './routes/_app/(chat)/chats/$chatId/route'
 
@@ -42,6 +43,11 @@ const AppSettingsAppearanceRouteRoute =
     path: '/appearance',
     getParentRoute: () => AppSettingsRouteRoute,
   } as any)
+const AppSettingsArchiveRouteRoute = AppSettingsArchiveRouteRouteImport.update({
+  id: '/archive',
+  path: '/archive',
+  getParentRoute: () => AppSettingsRouteRoute,
+} as any)
 const AppSettingsInferenceRouteRoute =
   AppSettingsInferenceRouteRouteImport.update({
     id: '/inference',
@@ -58,12 +64,14 @@ export interface FileRoutesByFullPath {
   '/': typeof AppchatIndexRoute
   '/settings': typeof AppSettingsRouteRouteWithChildren
   '/settings/appearance': typeof AppSettingsAppearanceRouteRoute
+  '/settings/archive': typeof AppSettingsArchiveRouteRoute
   '/settings/inference': typeof AppSettingsInferenceRouteRoute
   '/settings/': typeof AppSettingsIndexRoute
   '/chats/$chatId': typeof AppchatChatsChatIdRouteRoute
 }
 export interface FileRoutesByTo {
   '/settings/appearance': typeof AppSettingsAppearanceRouteRoute
+  '/settings/archive': typeof AppSettingsArchiveRouteRoute
   '/settings/inference': typeof AppSettingsInferenceRouteRoute
   '/': typeof AppchatIndexRoute
   '/settings': typeof AppSettingsIndexRoute
@@ -74,6 +82,7 @@ export interface FileRoutesById {
   '/_app': typeof AppRouteRouteWithChildren
   '/_app/settings': typeof AppSettingsRouteRouteWithChildren
   '/_app/settings/appearance': typeof AppSettingsAppearanceRouteRoute
+  '/_app/settings/archive': typeof AppSettingsArchiveRouteRoute
   '/_app/settings/inference': typeof AppSettingsInferenceRouteRoute
   '/_app/(chat)/': typeof AppchatIndexRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
@@ -85,12 +94,14 @@ export interface FileRouteTypes {
     | '/'
     | '/settings'
     | '/settings/appearance'
+    | '/settings/archive'
     | '/settings/inference'
     | '/settings/'
     | '/chats/$chatId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/settings/appearance'
+    | '/settings/archive'
     | '/settings/inference'
     | '/'
     | '/settings'
@@ -100,6 +111,7 @@ export interface FileRouteTypes {
     | '/_app'
     | '/_app/settings'
     | '/_app/settings/appearance'
+    | '/_app/settings/archive'
     | '/_app/settings/inference'
     | '/_app/(chat)/'
     | '/_app/settings/'
@@ -147,6 +159,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsAppearanceRouteRouteImport
       parentRoute: typeof AppSettingsRouteRoute
     }
+    '/_app/settings/archive': {
+      id: '/_app/settings/archive'
+      path: '/archive'
+      fullPath: '/settings/archive'
+      preLoaderRoute: typeof AppSettingsArchiveRouteRouteImport
+      parentRoute: typeof AppSettingsRouteRoute
+    }
     '/_app/settings/inference': {
       id: '/_app/settings/inference'
       path: '/inference'
@@ -166,12 +185,14 @@ declare module '@tanstack/react-router' {
 
 interface AppSettingsRouteRouteChildren {
   AppSettingsAppearanceRouteRoute: typeof AppSettingsAppearanceRouteRoute
+  AppSettingsArchiveRouteRoute: typeof AppSettingsArchiveRouteRoute
   AppSettingsInferenceRouteRoute: typeof AppSettingsInferenceRouteRoute
   AppSettingsIndexRoute: typeof AppSettingsIndexRoute
 }
 
 const AppSettingsRouteRouteChildren: AppSettingsRouteRouteChildren = {
   AppSettingsAppearanceRouteRoute: AppSettingsAppearanceRouteRoute,
+  AppSettingsArchiveRouteRoute: AppSettingsArchiveRouteRoute,
   AppSettingsInferenceRouteRoute: AppSettingsInferenceRouteRoute,
   AppSettingsIndexRoute: AppSettingsIndexRoute,
 }

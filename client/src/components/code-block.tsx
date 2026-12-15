@@ -31,7 +31,10 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
   }, [copied])
 
   const copy = () => {
-    void navigator.clipboard.writeText(code).then(() => setCopied(true))
+    navigator.clipboard
+      .writeText(code)
+      .then(() => setCopied(true))
+      .catch((error: unknown) => console.error(error))
   }
 
   return (

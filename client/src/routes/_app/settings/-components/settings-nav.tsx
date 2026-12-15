@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from "react"
 import { Link, useNavigate } from "@tanstack/react-router"
-import { CpuIcon, PaletteIcon, SearchIcon } from "lucide-react"
+import { ArchiveIcon, CpuIcon, PaletteIcon } from "lucide-react"
 
-import { Input } from "@/components/ui/input"
+import { SearchInput } from "@/components/search-input"
 
 import { PageHeader } from "../../-components/page-header"
 
@@ -32,6 +32,12 @@ const categories = [
       "docker",
       "provider",
     ],
+  },
+  {
+    to: "/settings/archive",
+    title: "Archive",
+    icon: ArchiveIcon,
+    keywords: ["archived", "chats", "restore", "delete", "remove"],
   },
 ] as const
 
@@ -63,17 +69,13 @@ export function SettingsNav() {
     >
       <PageHeader title="Settings" className="border-b" />
       <form role="search" onSubmit={openFirst} className="px-3 pt-3">
-        <div className="relative">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            type="search"
-            aria-label="Search settings"
-            placeholder="Search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            className="h-7 pl-7"
-          />
-        </div>
+        <SearchInput
+          aria-label="Search settings"
+          placeholder="Search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          inputClassName="h-7"
+        />
       </form>
       <ul className="flex flex-col gap-1 px-3 py-3">
         {shown.map(({ to, title, icon: Icon }) => (

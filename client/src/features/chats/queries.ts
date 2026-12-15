@@ -1,15 +1,17 @@
-import { queryOptions } from "@tanstack/react-query"
+import { queryOptions, type QueryClient } from "@tanstack/react-query"
 
-import { listChats, listMessages, type ChatId } from "./api"
+import { listArchivedChats, listChats, listMessages, type ChatId } from "./api"
 
 const GENERATING_POLL_INTERVAL_MS = 2000
 
 export const chatKeys = {
+  all: ["chats"] as const,
   list: ["chats", "list"] as const,
+  archived: ["chats", "archived"] as const,
+  allMessages: ["chats", "messages"] as const,
   messages: (chatId: ChatId) => ["chats", "messages", chatId] as const,
   /** Mutation key of every request that sends a prompt. */
   send: ["chats", "send"] as const,
-  replyAction: ["chats", "reply-action"] as const,
 }
 
 export function chatsQueryOptions() {
@@ -23,6 +25,13 @@ export function chatsQueryOptions() {
   })
 }
 
+export function archivedChatsQueryOptions() {
+  return queryOptions({
+    queryKey: chatKeys.archived,
+    queryFn: listArchivedChats,
+  })
+}
+
 export function messagesQueryOptions(chatId: ChatId) {
   return queryOptions({
     queryKey: chatKeys.messages(chatId),
@@ -32,4 +41,12 @@ export function messagesQueryOptions(chatId: ChatId) {
         ? GENERATING_POLL_INTERVAL_MS
         : false,
   })
+}
+
+/** Invalidates the messages of a chat and the chat list, resolving once active ones have refetched. */
+export function invalidateChat(queryClient: QueryClient, chatId: ChatId) {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) }),
+    queryClient.invalidateQueries({ queryKey: chatKeys.list }),
+  ])
 }

@@ -1,7 +1,8 @@
 mod chat_completions;
+mod event_stream;
 mod keychain;
-mod local;
+mod llama_server;
 
 pub use chat_completions::ChatCompletionsClient;
 pub use keychain::Keychain;
-pub use local::catalog;
+pub use llama_server::LlamaServer;

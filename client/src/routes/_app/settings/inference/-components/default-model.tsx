@@ -11,35 +11,33 @@ import {
   SectionTitle,
 } from "@/components/section"
 import { FieldError } from "@/components/ui/field"
+import { invalidateChanged } from "@/features/chats/changes"
+import { chooseModel } from "@/features/inference/api"
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
-import {
-  chooseModel,
-  inferenceOptions,
-  libraryOptions,
-  modelLabel,
   newChatModel,
+  pickable,
   sourceLabel,
-} from "@/features/chats/inference"
+} from "@/features/inference/models"
+import {
+  inferenceQueryOptions,
+  modelsQueryOptions,
+} from "@/features/inference/queries"
+
+import { ExtractionModel } from "./extraction-model"
+import { ModelSelect } from "./model-select"
 
 export function DefaultModel() {
   const client = useQueryClient()
-  const models = useQuery(libraryOptions)
-  const defaults = useQuery(inferenceOptions())
+  const models = useQuery(modelsQueryOptions())
+  const defaults = useQuery(inferenceQueryOptions())
 
-  const ready =
-    models.data?.filter((item) => item.status.state === "ready") ?? []
+  const ready = pickable(models.data)
   const current = newChatModel(ready, defaults.data)
 
   const choose = useMutation({
     mutationFn: ({ id, expected }: { id: string; expected: string }) =>
       chooseModel(id, expected),
-    onSettled: () => client.invalidateQueries({ queryKey: ["chats"] }),
+    onSettled: () => invalidateChanged(client, "chooseModel"),
   })
 
   return (
@@ -59,43 +57,20 @@ export function DefaultModel() {
                 : current && sourceLabel(current)}
             </SectionItemDescription>
           </SectionItemText>
-          <Select
+          <ModelSelect
+            id="default-model"
+            models={ready}
+            current={current}
             disabled={!defaults.data || choose.isPending || ready.length === 0}
-            value={current?.revision ?? null}
-            onValueChange={(id) => {
-              if (id && defaults.data) {
+            onChange={(id) => {
+              if (defaults.data) {
                 choose.mutate({ id, expected: defaults.data.revision })
               }
             }}
-          >
-            <SelectTrigger id="default-model" className="max-w-[60%] min-w-0">
-              <SelectValue className="min-w-0">
-                <span className="truncate">
-                  {current ? modelLabel(current) : "Choose model"}
-                </span>
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent
-              align="end"
-              alignItemWithTrigger={false}
-              className="w-max max-w-[min(22rem,85vw)] min-w-48"
-            >
-              {ready.map((item) => (
-                <SelectItem
-                  key={item.revision}
-                  value={item.revision}
-                  title={item.endpoint || item.model}
-                >
-                  <span className="min-w-0 truncate">{modelLabel(item)}</span>
-                  <span className="max-w-[50%] shrink-0 truncate text-xs text-muted-foreground">
-                    {sourceLabel(item)}
-                  </span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          />
         </SectionItem>
         <FieldError>{(defaults.error ?? choose.error)?.message}</FieldError>
+        <ExtractionModel models={ready} />
       </SectionContent>
     </Section>
   )

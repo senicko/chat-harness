@@ -1,10 +1,14 @@
 import {
   EnrichedMarkdownText,
+  type LinkPressEvent,
+  type MarkdownImageOccurrence,
   type MarkdownRenderers,
   type MarkdownStyle,
 } from "react-native-enriched-markdown"
 
 import { CodeBlock } from "@/components/code-block"
+import { desktop } from "@/integrations/desktop"
+import { isDataUrl, isWebUrl } from "@/lib/url"
 
 const TEXT = {
   fontFamily: "inherit",
@@ -75,8 +79,28 @@ const renderers: MarkdownRenderers = {
   code: (block) => <CodeBlock code={block.code} language={block.language} />,
 }
 
+/** Shows images embedded as data URLs and leaves every other image without a source. */
+function embeddedImageSource({ url }: MarkdownImageOccurrence) {
+  return isDataUrl(url) ? undefined : { uri: "" }
+}
+
+interface MarkdownProps {
+  markdown: string
+  /** Receives links that are not web addresses. Web links open in the default browser. */
+  onAppLink?: (url: string) => void
+}
+
 /** Renders Markdown, including partial Markdown that is still streaming in. */
-export function Markdown({ markdown }: { markdown: string }) {
+export function Markdown({ markdown, onAppLink }: MarkdownProps) {
+  const openLink = ({ url }: LinkPressEvent) => {
+    if (!isWebUrl(url)) {
+      onAppLink?.(url)
+      return
+    }
+
+    desktop.openUrl(url).catch((error: unknown) => console.error(error))
+  }
+
   return (
     // Restores the list markers that the Tailwind preflight removes.
     <div className="[&_ol]:list-decimal [&_ul]:list-disc [&_ul_ul]:list-[circle]">
@@ -84,6 +108,8 @@ export function Markdown({ markdown }: { markdown: string }) {
         markdown={markdown}
         markdownStyle={markdownStyle}
         renderers={renderers}
+        resolveImageSource={embeddedImageSource}
+        onLinkPress={openLink}
         // Without a color the selection highlight is transparent.
         selectionColor="Highlight"
       />

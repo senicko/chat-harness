@@ -1,11 +1,30 @@
+use std::time::Duration;
+
 use futures_util::StreamExt;
 use serde_json::json;
 use tokio::sync::oneshot;
 
-use super::{Server, protocol::result};
-use crate::{domain::message_event_log::MessageEventStream, transport::wire::event_data};
+use super::{Server, Subscriptions, fits, protocol::result};
+use crate::{
+    domain::chat::event_log::MessageEventStream,
+    transport::wire::{Frame, event_data},
+};
+
+const MAX_SUBSCRIPTIONS: usize = 128;
+const SEND_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum SubscriptionError {
+    #[error("Too many open subscriptions.")]
+    Limit,
+
+    #[error("The subscription id is already in use.")]
+    Duplicate,
+}
 
 impl Server {
+    /// Forwards the events of a reply stream as frames until a terminal event or cancellation.
+    /// Any other end of the stream is reported as a disconnect.
     pub(super) async fn subscribe(
         &self,
         request_id: &str,
@@ -13,49 +32,102 @@ impl Server {
         mut stream: MessageEventStream,
     ) -> anyhow::Result<()> {
         let (cancel, mut cancelled) = oneshot::channel();
-        {
-            let mut subscriptions = self.subscriptions.lock().unwrap();
-            anyhow::ensure!(
-                subscriptions.len() < 128 && !subscriptions.contains_key(&subscription_id),
-                "invalid subscription"
-            );
-            subscriptions.insert(subscription_id.clone(), cancel);
-        }
+
+        register(&self.subscriptions, subscription_id.clone(), cancel)?;
         self.output.send(result(request_id, json!({}))).await?;
+
         let out = self.output.clone();
         let subs = self.subscriptions.clone();
+
         tokio::spawn(async move {
             loop {
                 let next = tokio::select! {
                     _ = &mut cancelled => return,
                     event = stream.next() => event,
                 };
-                let Some(Ok((entry, event))) = next else {
-                    break;
+
+                let (entry, event) = match next {
+                    Some(Ok(item)) => item,
+                    Some(Err(error)) => {
+                        tracing::warn!(subscription = %subscription_id, "reply stream failed: {error:#}");
+                        break;
+                    }
+                    None => break,
                 };
+
                 let terminal = event.is_terminal();
                 let (name, data) = event_data(event);
-                let frame = json!({
-                    "type":"event", "subscriptionId":subscription_id,
-                    "event":name, "entryId":entry, "data":data
-                });
-                if tokio::time::timeout(std::time::Duration::from_secs(2), out.send(frame))
+                let frame = Frame::Event {
+                    subscription_id: subscription_id.clone(),
+                    event: name,
+                    entry_id: Some(entry.clone()),
+                    data: Some(data),
+                };
+
+                if !fits(&frame) {
+                    tracing::warn!(subscription = %subscription_id, entry, "event exceeds the frame limit");
+                    break;
+                }
+
+                if tokio::time::timeout(SEND_TIMEOUT, out.send(frame))
                     .await
                     .is_err()
                 {
                     break;
                 }
+
                 if terminal {
-                    subs.lock().unwrap().remove(&subscription_id);
+                    subs.lock().remove(&subscription_id);
                     return;
                 }
             }
-            subs.lock().unwrap().remove(&subscription_id);
-            let disconnected = json!({
-                "type":"event", "subscriptionId":subscription_id, "event":"disconnected"
-            });
-            let _ = out.send(disconnected).await;
+
+            subs.lock().remove(&subscription_id);
+
+            let _ = out.send(Frame::disconnected(subscription_id)).await;
         });
+
         Ok(())
+    }
+}
+
+/// Records an open subscription under a new id while fewer than the maximum are open.
+fn register(
+    subscriptions: &Subscriptions,
+    id: String,
+    cancel: oneshot::Sender<()>,
+) -> Result<(), SubscriptionError> {
+    let mut subscriptions = subscriptions.lock();
+
+    if subscriptions.contains_key(&id) {
+        return Err(SubscriptionError::Duplicate);
+    }
+
+    if subscriptions.len() >= MAX_SUBSCRIPTIONS {
+        return Err(SubscriptionError::Limit);
+    }
+
+    subscriptions.insert(id, cancel);
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_unique_and_open_subscriptions_are_limited() {
+        let subscriptions = Subscriptions::default();
+        let open = |id: &str| register(&subscriptions, id.into(), oneshot::channel().0);
+
+        assert_eq!(open("a"), Ok(()));
+        assert_eq!(open("a"), Err(SubscriptionError::Duplicate));
+
+        for index in 1..MAX_SUBSCRIPTIONS {
+            assert_eq!(open(&index.to_string()), Ok(()));
+        }
+
+        assert_eq!(open("last"), Err(SubscriptionError::Limit));
     }
 }

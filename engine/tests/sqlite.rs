@@ -4,14 +4,15 @@ use common::{REVISION, store};
 use engine::{
     domain::{
         chat::{
-            Chat, ChatId, ChatRepository, ChatSummary, Message, MessageId, MessagePart,
-            MessageRepository, MessageStatus, ReplyOutcome, SendNow, Submission, ToolActivity,
-            ToolStatus,
+            Chat, ChatDeletion, ChatId, ChatRepository, ChatSummary, Message, MessageId,
+            MessagePart, MessageRepository, MessageStatus, ReplyOutcome, Role, SendNow, Submission,
+            ToolActivity, ToolStatus,
         },
-        llm::Role,
+        inference::{ContextSize, InferenceStore, Profile, Provider, Selection, llm::Thinking},
     },
     infrastructure::persistence::SqliteStore,
 };
+use uuid::Uuid;
 
 async fn create_chat(store: &SqliteStore, title: &str) -> Chat {
     let chat = Chat {
@@ -72,6 +73,54 @@ async fn chats_are_listed_newest_first() {
 }
 
 #[tokio::test]
+async fn archiving_moves_a_chat_out_of_the_list_and_keeps_its_first_archive_time() {
+    let store = store().await;
+    let kept = create_chat(&store, "kept").await;
+    let archived = create_chat(&store, "archived").await;
+
+    assert!(store.set_archived(archived.id, true).await.unwrap());
+    let listed = store.list_archived().await.unwrap();
+    assert_eq!(store.list_chats().await.unwrap(), vec![idle(kept)]);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].chat, archived);
+
+    assert!(store.set_archived(archived.id, true).await.unwrap());
+    assert_eq!(store.list_archived().await.unwrap(), listed);
+
+    assert!(store.set_archived(archived.id, false).await.unwrap());
+    assert!(store.list_archived().await.unwrap().is_empty());
+    assert!(!store.set_archived(ChatId::now_v7(), true).await.unwrap());
+}
+
+#[tokio::test]
+async fn deleting_a_chat_removes_its_messages() {
+    let store = store().await;
+    let chat = create_chat(&store, "chat").await;
+    let (prompt, reply) = exchange(chat.id, "hello");
+
+    store.submit(&prompt, reply.id, REVISION).await.unwrap();
+
+    assert_eq!(store.delete(chat.id).await.unwrap(), ChatDeletion::Busy);
+    assert!(store.find(prompt.id).await.unwrap().is_some());
+
+    store
+        .finish_and_advance(
+            chat.id,
+            reply.id,
+            &[],
+            ReplyOutcome::Completed,
+            MessageId::now_v7(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(store.delete(chat.id).await.unwrap(), ChatDeletion::Deleted);
+    assert_eq!(store.find_chat(chat.id).await.unwrap(), None);
+    assert_eq!(store.find(prompt.id).await.unwrap(), None);
+    assert_eq!(store.delete(chat.id).await.unwrap(), ChatDeletion::NotFound);
+}
+
+#[tokio::test]
 async fn chats_are_listed_as_generating_until_reply_finishes() {
     let store = store().await;
     let chat = create_chat(&store, "chat").await;
@@ -114,6 +163,7 @@ async fn completed_exchange_is_listed_in_order() {
             name: "getTime".into(),
             status: ToolStatus::Completed,
             result: None,
+            details: None,
         }),
         MessagePart::Reasoning {
             text: "greeting".into(),
@@ -344,4 +394,81 @@ async fn failed_reply_leaves_batch_for_an_explicit_resume() {
             .unwrap(),
         SendNow::Started(_)
     ));
+}
+
+fn remote(model: &str) -> Profile {
+    Profile {
+        selection: Selection {
+            revision: Uuid::now_v7(),
+            provider: Provider::Custom,
+            endpoint: "https://example.invalid/v1".into(),
+            model: model.into(),
+            has_key: false,
+        },
+        credential: None,
+    }
+}
+
+#[tokio::test]
+async fn the_fact_reading_model_starts_as_the_first_default_and_follows_its_replacement() {
+    let store = store().await;
+    let small = remote("small");
+    let replacement = remote("small v2");
+    store.add(&small, true).await.unwrap();
+
+    let first = store.extraction().await.unwrap().unwrap();
+    assert_eq!(first.selection.revision, REVISION);
+
+    store
+        .choose_extraction(small.selection.revision)
+        .await
+        .unwrap();
+    store
+        .replace(small.selection.revision, &replacement, false)
+        .await
+        .unwrap();
+
+    let chosen = store.extraction().await.unwrap().unwrap();
+    assert_eq!(chosen.selection.revision, replacement.selection.revision);
+
+    store
+        .set_listed(replacement.selection.revision, false)
+        .await
+        .unwrap();
+    assert!(store.extraction().await.unwrap().is_none());
+    assert!(
+        store
+            .choose_extraction(replacement.selection.revision)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn the_thinking_level_starts_automatic_and_is_kept() {
+    let store = store().await;
+
+    assert_eq!(store.thinking().await.unwrap(), Thinking::Auto);
+
+    store.set_thinking(Thinking::Low).await.unwrap();
+
+    assert_eq!(store.thinking().await.unwrap(), Thinking::Low);
+}
+
+#[tokio::test]
+async fn the_context_size_starts_at_eight_thousand_tokens_and_is_kept() {
+    let store = store().await;
+    let larger = ContextSize::try_from(32_768).unwrap();
+
+    assert_eq!(store.context_size().await.unwrap().tokens(), 8_192);
+
+    store.set_context_size(larger).await.unwrap();
+
+    assert_eq!(store.context_size().await.unwrap(), larger);
+}
+
+#[test]
+fn only_listed_context_sizes_can_be_chosen() {
+    assert!(ContextSize::try_from(131_072).is_ok());
+    assert!(ContextSize::try_from(10_000).is_err());
 }

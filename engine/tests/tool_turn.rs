@@ -6,21 +6,24 @@ use std::{
 };
 
 use async_trait::async_trait;
-use common::{REVISION, store};
+use common::{REVISION, fixed, store};
 use engine::{
     application::{
-        chat_service::{ChatError, ChatService},
-        generation_coordinator::GenerationCoordinator,
-        tool_registry::ToolRegistry,
-        turn_runner::TurnRunner,
+        chat::generation_coordinator::GenerationCoordinator,
+        chat::tool_registry::ToolRegistry,
+        chat::turn_runner::TurnRunner,
+        chat::{ChatError, ChatService},
     },
     domain::{
-        chat::{ChatId, MessageId, MessagePart, MessageStatus, SendNow, Submission, ToolStatus},
-        llm::{LlmProvider, ModelRequest, ReplyChunk, ReplyStream, RoundEnd},
-        message_event_log::MessageEvent,
-        tool::{Tool, ToolCall, ToolDefinition, ToolError, ToolOutput},
+        chat::event_log::MessageEvent,
+        chat::tool::{Tool, ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput},
+        chat::{
+            ChatId, Message, MessageId, MessagePart, MessageRepository, MessageStatus,
+            ReplyOutcome, SendNow, StopRequest, Submission, ToolActivity, ToolStatus,
+        },
+        inference::llm::{LlmProvider, ModelRequest, ReplyChunk, ReplyStream, RoundEnd},
     },
-    infrastructure::events::MemoryEventLog,
+    infrastructure::{events::MemoryEventLog, persistence::SqliteStore},
     tools::GetTimeTool,
 };
 use futures_util::{TryStreamExt, stream};
@@ -105,13 +108,25 @@ async fn one_reply_preserves_the_tool_boundary_in_history_and_replay() {
     assert_eq!(history[1].content, "14:37");
     assert_eq!(history[1].reasoning, "beforeafter");
     assert_eq!(
-        json!(history[1].parts),
-        json!([
-            {"type":"reasoning","text":"before"},
-            {"type":"tool","id":"call_1","name":"getTime","status":"completed","result":"2026-12-13 14:37:52 · Europe/Warsaw (UTC+01:00)"},
-            {"type":"reasoning","text":"after"},
-            {"type":"text","text":"14:37"}
-        ])
+        history[1].parts,
+        [
+            MessagePart::Reasoning {
+                text: "before".into()
+            },
+            MessagePart::Tool(ToolActivity {
+                id: "call_1".into(),
+                name: "getTime".into(),
+                status: ToolStatus::Completed,
+                result: Some("2026-12-13 14:37:52 · Europe/Warsaw (UTC+01:00)".into()),
+                details: None,
+            }),
+            MessagePart::Reasoning {
+                text: "after".into()
+            },
+            MessagePart::Text {
+                text: "14:37".into()
+            },
+        ]
     );
 
     let MessagePart::Tool(completed) = &history[1].parts[1] else {
@@ -152,7 +167,11 @@ impl Tool for BlockingTool {
         &self.definition
     }
 
-    async fn execute(&self, _: serde_json::Map<String, Value>) -> Result<ToolOutput, ToolError> {
+    async fn execute(
+        &self,
+        _: ToolContext,
+        _: serde_json::Map<String, Value>,
+    ) -> Result<ToolOutput, ToolError> {
         let _request = InFlight(&self.dropped);
         self.entered.notify_one();
         std::future::pending().await
@@ -213,7 +232,7 @@ async fn chat_service(model: Arc<dyn LlmProvider>, registry: ToolRegistry) -> Ch
         Arc::new(GenerationCoordinator::new(
             messages,
             log.clone(),
-            Arc::new(TurnRunner::new(model, registry)),
+            Arc::new(TurnRunner::new(fixed(model), registry)),
         )),
         log,
     )
@@ -340,7 +359,7 @@ async fn stop_pauses_the_queue_and_cannot_cancel_another_reply() {
     };
     wait(&model.entered).await;
 
-    assert!(!service.stop(other.id, first.id));
+    assert_eq!(service.stop(other.id, first.id), StopRequest::Stale);
     let Submission::Queued(queued) = service
         .send(chat.id, "Saturday".into(), MessageId::now_v7(), REVISION)
         .await
@@ -349,7 +368,7 @@ async fn stop_pauses_the_queue_and_cannot_cancel_another_reply() {
         panic!("expected waiting prompt");
     };
 
-    assert!(service.stop(chat.id, first.id));
+    assert_eq!(service.stop(chat.id, first.id), StopRequest::Accepted);
     let events = collect_events(&service, chat.id, first.id, None).await;
     assert_eq!(events.last(), Some(&MessageEvent::Interrupted));
     let rows = service.list_messages(chat.id).await.unwrap();
@@ -374,12 +393,194 @@ async fn stop_pauses_the_queue_and_cannot_cancel_another_reply() {
         panic!("expected the paused queue to resume");
     };
     wait(&model.entered).await;
-    assert!(!service.stop(chat.id, first.id));
-    assert!(service.stop(chat.id, second.id));
+    assert_eq!(service.stop(chat.id, first.id), StopRequest::Stale);
+    assert_eq!(service.stop(chat.id, second.id), StopRequest::Accepted);
     let events = collect_events(&service, chat.id, second.id, None).await;
     assert_eq!(events.last(), Some(&MessageEvent::Interrupted));
     let rows = service.list_messages(chat.id).await.unwrap();
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[3].status, MessageStatus::Interrupted);
     assert_eq!(model.histories.lock().unwrap()[1], ["plan", "Saturday"]);
+}
+
+/// Calls the named tool once with no arguments, then answers with the text it observed.
+struct CallOnce(&'static str);
+
+#[async_trait]
+impl LlmProvider for CallOnce {
+    async fn stream_chat(&self, request: ModelRequest<'_>) -> anyhow::Result<ReplyStream> {
+        let chunks = match request.exchanges {
+            [] => vec![ReplyChunk::End(RoundEnd::Call(ToolCall {
+                id: "call_1".into(),
+                name: self.0.into(),
+                arguments_json: "{}".into(),
+            }))],
+            [exchange] => vec![
+                ReplyChunk::Content(exchange.result_json.clone()),
+                ReplyChunk::End(RoundEnd::Answer),
+            ],
+            _ => panic!("unexpected extra round"),
+        };
+
+        Ok(Box::pin(stream::iter(chunks.into_iter().map(Ok))))
+    }
+}
+
+struct HugeTool(ToolDefinition);
+
+#[async_trait]
+impl Tool for HugeTool {
+    fn definition(&self) -> &ToolDefinition {
+        &self.0
+    }
+
+    async fn execute(
+        &self,
+        _: ToolContext,
+        _: serde_json::Map<String, Value>,
+    ) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput {
+            observation: json!({ "text": "x".repeat(64 * 1024) }),
+            display: None,
+            details: None,
+            instructions: None,
+        })
+    }
+}
+
+async fn started(service: &ChatService, chat: ChatId) -> MessageId {
+    let submission = service
+        .send(chat, "Go".into(), MessageId::now_v7(), REVISION)
+        .await
+        .unwrap();
+
+    let Submission::Started(reply) = submission else {
+        panic!("expected a new reply");
+    };
+
+    reply.id
+}
+
+#[tokio::test]
+async fn an_oversized_tool_result_fails_the_tool_but_not_the_reply() {
+    let tool = HugeTool(ToolDefinition {
+        name: "dump".into(),
+        description: "Returns too much".into(),
+        input_schema: json!({"type": "object"}),
+    });
+    let registry = ToolRegistry::new(vec![Arc::new(tool)]).unwrap();
+    let service = chat_service(Arc::new(CallOnce("dump")), registry).await;
+    let chat = service.create_chat("dump".into(), REVISION).await.unwrap();
+    let reply = started(&service, chat.id).await;
+
+    let events = collect_events(&service, chat.id, reply, None).await;
+    let history = service.list_messages(chat.id).await.unwrap();
+
+    assert_eq!(events.last(), Some(&MessageEvent::Finished));
+    assert_eq!(history[1].status, MessageStatus::Completed);
+    assert_eq!(history[1].content, r#"{"error":"tool result too long"}"#);
+    assert_eq!(
+        history[1].parts[0],
+        MessagePart::Tool(ToolActivity {
+            id: "call_1".into(),
+            name: "dump".into(),
+            status: ToolStatus::Failed,
+            result: None,
+            details: None,
+        })
+    );
+}
+
+/// Answers every request with the same text.
+struct Answer;
+
+#[async_trait]
+impl LlmProvider for Answer {
+    async fn stream_chat(&self, _: ModelRequest<'_>) -> anyhow::Result<ReplyStream> {
+        let chunks = [
+            ReplyChunk::Content("hi".into()),
+            ReplyChunk::End(RoundEnd::Answer),
+        ];
+
+        Ok(Box::pin(stream::iter(chunks.into_iter().map(Ok))))
+    }
+}
+
+/// Stores messages but fails to finish any reply.
+struct FailingFinish(Arc<SqliteStore>);
+
+#[async_trait]
+impl MessageRepository for FailingFinish {
+    async fn find(&self, id: MessageId) -> anyhow::Result<Option<Message>> {
+        self.0.find(id).await
+    }
+
+    async fn list(&self, chat_id: ChatId) -> anyhow::Result<Vec<Message>> {
+        self.0.list(chat_id).await
+    }
+
+    async fn submit(
+        &self,
+        prompt: &Message,
+        candidate: MessageId,
+        revision: uuid::Uuid,
+    ) -> anyhow::Result<Submission> {
+        self.0.submit(prompt, candidate, revision).await
+    }
+
+    async fn send_now(
+        &self,
+        chat_id: ChatId,
+        queued_id: MessageId,
+        expected: Option<MessageId>,
+        candidate: MessageId,
+        revision: uuid::Uuid,
+    ) -> anyhow::Result<SendNow> {
+        self.0
+            .send_now(chat_id, queued_id, expected, candidate, revision)
+            .await
+    }
+
+    async fn finish_and_advance(
+        &self,
+        _: ChatId,
+        _: MessageId,
+        _: &[MessagePart],
+        _: ReplyOutcome,
+        _: MessageId,
+    ) -> anyhow::Result<Option<Message>> {
+        anyhow::bail!("disk full")
+    }
+
+    async fn fail_all_generating(&self) -> anyhow::Result<Vec<MessageId>> {
+        self.0.fail_all_generating().await
+    }
+}
+
+#[tokio::test]
+async fn a_reply_that_cannot_be_saved_ends_its_stream_with_a_failure() {
+    let log = Arc::new(MemoryEventLog::default());
+    let store = Arc::new(store().await);
+    let messages = Arc::new(FailingFinish(store.clone()));
+    let runner = TurnRunner::new(fixed(Arc::new(Answer)), ToolRegistry::default());
+    let service = ChatService::new(
+        store,
+        messages.clone(),
+        Arc::new(GenerationCoordinator::new(
+            messages,
+            log.clone(),
+            Arc::new(runner),
+        )),
+        log,
+    );
+    let chat = service
+        .create_chat("broken".into(), REVISION)
+        .await
+        .unwrap();
+    let reply = started(&service, chat.id).await;
+
+    let events = collect_events(&service, chat.id, reply, None).await;
+
+    assert_eq!(events.first(), Some(&MessageEvent::Started));
+    assert_eq!(events.last(), Some(&MessageEvent::Failed));
 }

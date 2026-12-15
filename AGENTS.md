@@ -9,11 +9,12 @@ This is a pnpm workspace with two packages.
 | `engine/` | Rust chat engine with private IPC |
 | `client/` | Tauri desktop app built with React, Vite, TanStack Router and shadcn/ui |
 
-Use `pnpm dev` for Tauri development and `pnpm build` for the packaged app. Both stage the Rust engine and inference CLI. Root scripts `pnpm test`, `pnpm lint`, `pnpm typecheck` and `pnpm format` run across the workspace.
+Use `pnpm dev` for Tauri development and `pnpm build` for the packaged app. Both stage the Rust engine, llama.cpp `llama-server` and the sqlite-vector extension as sidecar binaries, with their licenses. Root scripts `pnpm test`, `pnpm lint`, `pnpm typecheck` and `pnpm format` run across the workspace.
 
 ## Dependencies
 
 - Always use the newest stable release when adding or updating a dependency. Check the registry, update the lockfile and verify the resolved version. Report any compatibility blocker.
+- Run `pnpm licenses:generate` after adding, removing or updating a dependency so `LICENSE.txt` lists the third party licenses the app ships.
 
 ## Configuration
 
@@ -25,16 +26,18 @@ The engine follows onion architecture (ports and adapters). Paths below are rela
 
 | Layer | Path | Responsibility |
 | --- | --- | --- |
-| Domain | `src/domain/` | Core types and port traits |
-| Application | `src/application/` | Shared chat, queue, turn and model selection use cases |
+| Domain | `src/domain/` | Core types and port traits, grouped by feature. `domain/chat/` holds chats, messages, reply events and the tool port. `domain/inference/` holds model selection and the language model port. `domain/knowledge/` holds attached documents, the lexical graph of document chunks, the subject graph of extracted entities and facts, and index progress |
+| Application | `src/application/` | Use cases in the same feature folders as the domain. `application/chat/` runs chats, the reply queue and tool turns. `application/inference/` selects models. `application/knowledge/` attaches, chunks, embeds and extracts documents and runs hybrid document search |
 | Transport | `src/transport/ipc/` | Private JSON lines, with response types in `transport/wire.rs` |
-| Persistence | `src/infrastructure/persistence/sqlite/` | SQLx repositories for chats, messages and model profiles |
-| Inference | `src/infrastructure/inference/` | Local model installation, llama.cpp CLI, Chat Completions and credentials |
+| Persistence | `src/infrastructure/persistence/sqlite/` | SQLx repositories for chats, messages, model profiles, attached documents and both knowledge graphs, with FTS5 keyword search and sqlite-vector similarity search |
+| Files | `src/infrastructure/files/` | Local document hashing, availability checks and PDF text extraction |
+| Inference | `src/infrastructure/inference/` | `llama-server` for local model downloads, chat and embeddings, Chat Completions and credentials |
 | Events | `src/infrastructure/events/` | In-memory reply replay log |
-| Tools | `src/tools/` | Implementations of the domain tool port |
+| Tools | `src/tools/` | Implementations of the domain tool port. A tool may hide itself or add system prompt instructions per chat |
 
 Rules:
 
+- `domain/` and `application/` share the same feature folders. A folder's `mod.rs` holds the feature's core types or service, and its other files hold the rest.
 - Every external service (database, cache, LLM, HTTP API, etc.) MUST be accessed through a trait defined in `src/domain/`, with its implementation grouped by responsibility under `src/infrastructure/`.
 - Dependencies point inward. `domain` MUST NOT import from any other layer. `application` depends only on `domain`. Transport, infrastructure and tools MUST NOT depend on each other.
 - Application code depends on port traits, never on concrete adapters. Wiring of concrete types happens in `src/main.rs`. Additional transports should call the same application services.

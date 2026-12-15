@@ -1,16 +1,17 @@
 use anyhow::{Context, bail, ensure};
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::domain::{
-    llm::{ReplyChunk, RoundEnd},
-    tool::ToolCall,
+    chat::tool::ToolCall,
+    inference::llm::{ReplyChunk, RoundEnd},
 };
 
 #[derive(Deserialize)]
 struct Event {
+    #[serde(default)]
     choices: Vec<Choice>,
-    error: Option<serde::de::IgnoredAny>,
-    usage: Option<serde::de::IgnoredAny>,
+    error: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -52,25 +53,31 @@ pub(super) struct Completion {
 impl Completion {
     /// Returns visible deltas from one event and retains partial tool arguments until completion.
     pub fn push(&mut self, data: &str) -> anyhow::Result<Vec<ReplyChunk>> {
-        let event: Event =
-            serde_json::from_str(data).map_err(|_| anyhow::anyhow!("invalid llama.cpp event"))?;
-        ensure!(event.error.is_none(), "llama.cpp stream error");
+        let event: Event = serde_json::from_str(data).context("invalid completion event")?;
 
-        if event.choices.is_empty() && event.usage.is_some() {
+        if let Some(error) = event.error {
+            bail!("the endpoint reported an error: {}", error_message(&error));
+        }
+
+        if event.choices.is_empty() {
             return Ok(vec![]);
         }
 
         ensure!(self.finish_reason.is_none(), "choice after finish");
+
         let [choice]: [Choice; 1] = event
             .choices
             .try_into()
             .ok()
             .context("expected one choice")?;
+
         ensure!(choice.index == 0, "unexpected choice index");
 
         let delta = choice.delta;
         let parts = delta.tool_calls.unwrap_or_default();
+
         ensure!(parts.len() <= 1, "multiple tool calls in a delta");
+
         for part in parts {
             self.add_part(part)?;
         }
@@ -108,9 +115,12 @@ impl Completion {
 
         if let Some(id) = part.id {
             ensure!(
-                !id.is_empty() && id.len() <= 128 && (call.id.is_empty() || call.id == id),
+                !id.is_empty()
+                    && id.len() <= ToolCall::MAX_ID_BYTES
+                    && (call.id.is_empty() || call.id == id),
                 "invalid tool id"
             );
+
             call.id = id;
         }
 
@@ -120,6 +130,7 @@ impl Completion {
                     !name.is_empty() && (call.name.is_empty() || call.name == name),
                     "invalid tool name"
                 );
+
                 call.name = name;
             }
 
@@ -128,9 +139,11 @@ impl Completion {
                     call.arguments_json.len() + args.len() <= ToolCall::MAX_ARGUMENT_BYTES,
                     "tool arguments too long"
                 );
+
                 call.arguments_json.push_str(&args);
             }
         }
+
         Ok(())
     }
 
@@ -141,15 +154,24 @@ impl Completion {
             (Some("tool_calls"), Some(call)) if !call.id.is_empty() && !call.name.is_empty() => {
                 Ok(RoundEnd::Call(call))
             }
-            _ => bail!("incomplete or inconsistent llama.cpp completion"),
+            _ => bail!("incomplete or inconsistent completion"),
         }
     }
 }
 
+/// Reads the message of an error the endpoint sent in place of a completion.
+fn error_message(error: &Value) -> String {
+    error
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| error.as_str())
+        .map_or_else(|| error.to_string(), str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::event_stream::Decoder;
     use super::*;
+    use crate::infrastructure::inference::event_stream::Decoder;
     use serde_json::json;
 
     #[test]
@@ -174,6 +196,30 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(completion.finish().unwrap(), RoundEnd::Answer);
+    }
+
+    #[test]
+    fn events_without_choices_are_skipped() {
+        let mut completion = Completion::default();
+
+        assert!(completion.push(r#"{"choices":[]}"#).unwrap().is_empty());
+        assert!(
+            completion
+                .push(r#"{"choices":[],"prompt_filter_results":[]}"#)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn stream_errors_carry_the_endpoint_message() {
+        let mut completion = Completion::default();
+        let error = completion
+            .push(r#"{"error":{"message":"rate limited","type":"limit"}}"#)
+            .unwrap_err();
+
+        assert!(error.to_string().contains("rate limited"));
+        assert!(completion.push("not json").is_err());
     }
 
     #[test]

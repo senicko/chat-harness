@@ -1,20 +1,23 @@
+mod common;
+
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use common::fixed;
 use engine::{
     application::{
-        reply_writer::ReplyWriter,
-        tool_registry::ToolRegistry,
-        turn_runner::{Interrupted, TurnRunner},
+        chat::reply_writer::ReplyWriter,
+        chat::tool_registry::ToolRegistry,
+        chat::turn_runner::{Interrupted, TurnRunner},
     },
     domain::{
-        chat::{MessageId, ToolActivity, ToolStatus},
-        llm::{
-            ChatMessage, LlmProvider, ModelRequest, ReplyChunk, ReplyStream, Role, RoundEnd,
-            ToolChoice, ToolExchange,
+        chat::event_log::{EntryId, MessageEvent, MessageEventLog, MessageEventStream},
+        chat::tool::ToolCall,
+        chat::{MessageId, Role, ToolActivity, ToolStatus},
+        inference::llm::{
+            ChatMessage, LlmProvider, ModelRequest, ReplyChunk, ReplyStream, RoundEnd, ToolChoice,
+            ToolExchange,
         },
-        message_event_log::{EntryId, MessageEvent, MessageEventLog, MessageEventStream},
-        tool::ToolCall,
     },
     tools::GetTimeTool,
 };
@@ -76,6 +79,7 @@ fn tool_event(status: ToolStatus) -> MessageEvent {
         status,
         result: (status == ToolStatus::Completed)
             .then(|| "2026-12-13 14:37:52 · Europe/Warsaw (UTC+01:00)".into()),
+        details: None,
     })
 }
 
@@ -94,7 +98,10 @@ async fn run(rounds: Vec<Vec<ReplyChunk>>) -> Run {
         rounds,
         requests: Mutex::default(),
     });
-    let runner = TurnRunner::new(provider.clone(), ToolRegistry::new(vec![clock()]).unwrap());
+    let runner = TurnRunner::new(
+        fixed(provider.clone()),
+        ToolRegistry::new(vec![clock()]).unwrap(),
+    );
 
     let log = Log::default();
     let mut writer = ReplyWriter::new(MessageId::now_v7(), &log);
@@ -271,7 +278,7 @@ async fn interruption_wakes_both_provider_startup_and_a_stalled_stream() {
             before_headers,
             waiting: waiting.clone(),
         };
-        let runner = TurnRunner::new(Arc::new(provider), ToolRegistry::default());
+        let runner = TurnRunner::new(fixed(Arc::new(provider)), ToolRegistry::default());
         let log = Log::default();
         let mut writer = ReplyWriter::new(MessageId::now_v7(), &log);
         let (sender, mut stop) = tokio::sync::watch::channel(false);

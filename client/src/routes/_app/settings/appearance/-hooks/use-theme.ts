@@ -1,28 +1,21 @@
 import { useSyncExternalStore } from "react"
 
 import { saveTheme, storedTheme, type Theme } from "@/features/appearance/theme"
+import { createStore } from "@/lib/store"
 
-const listeners = new Set<() => void>()
+const theme = createStore(storedTheme())
 
-function subscribe(listener: () => void) {
-  listeners.add(listener)
-  window.addEventListener("storage", listener)
-
-  return () => {
-    listeners.delete(listener)
-    window.removeEventListener("storage", listener)
-  }
-}
+window.addEventListener("storage", () => theme.set(storedTheme()))
 
 /** The saved theme, updated when any window changes it. */
 export function useTheme() {
-  const theme = useSyncExternalStore(subscribe, storedTheme)
+  const value = useSyncExternalStore(theme.subscribe, theme.get)
 
-  const setTheme = (value: Theme) => {
-    void saveTheme(value)
+  const setTheme = (next: Theme) => {
+    theme.set(next)
 
-    listeners.forEach((listener) => listener())
+    saveTheme(next).catch((error: unknown) => console.error(error))
   }
 
-  return [theme, setTheme] as const
+  return [value, setTheme] as const
 }
