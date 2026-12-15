@@ -11,30 +11,14 @@ import {
   FieldLabel,
   FieldDescription,
 } from "@/components/ui/field"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
+import { invalidateChanged } from "@/features/chats/changes"
 import {
   addEndpoint,
-  libraryOptions,
   updateEndpoint,
   type Selection,
-} from "@/features/chats/inference"
-
-const presets = {
-  dmr: {
-    label: "Docker Model Runner",
-    endpoint: "http://localhost:12434/engines/v1/chat/completions",
-    model: "ai/gemma4:26b-a4b-qat",
-  },
-  custom: { label: "Custom Chat Completions", endpoint: "", model: "" },
-}
-
-type Provider = keyof typeof presets
+} from "@/features/inference/api"
+import { pickable } from "@/features/inference/models"
+import { inferenceKeys, modelsQueryOptions } from "@/features/inference/queries"
 
 interface EndpointFormProps {
   editing?: Selection
@@ -44,39 +28,43 @@ interface EndpointFormProps {
 /** Adds an endpoint to the library, or replaces the edited entry. */
 export function EndpointForm({ editing, onDone }: EndpointFormProps) {
   const client = useQueryClient()
-  const models = useQuery(libraryOptions)
-  const [provider, setProvider] = useState<Provider>(
-    editing?.provider === "custom" ? "custom" : "dmr"
-  )
-  const preset = presets[provider]
-
+  const models = useQuery(modelsQueryOptions())
   const keyInput = useRef<HTMLInputElement>(null)
-  const [endpoint, setEndpoint] = useState(editing?.endpoint ?? preset.endpoint)
-  const [model, setModel] = useState(editing?.model ?? preset.model)
+  const [endpoint, setEndpoint] = useState(editing?.endpoint ?? "")
+  const [model, setModel] = useState(editing?.model ?? "")
 
   const keepsKey = editing?.hasKey && endpoint === editing.endpoint
 
   const [makeDefault, setMakeDefault] = useState(
-    !models.data?.some((item) => item.status.state === "ready")
+    pickable(models.data).length === 0
   )
 
   const save = useMutation({
-    mutationKey: ["save-endpoint"],
+    mutationKey: inferenceKeys.saveEndpoint,
     mutationFn: () => {
       const key = keyInput.current?.value.trim() || undefined
 
       return editing
         ? updateEndpoint({
             revision: editing.revision,
-            provider,
+            provider: "custom",
             endpoint,
             model,
             key,
           })
-        : addEndpoint({ provider, endpoint, model, key, makeDefault })
+        : addEndpoint({
+            provider: "custom",
+            endpoint,
+            model,
+            key,
+            makeDefault,
+          })
     },
     onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: ["chats"] })
+      await invalidateChanged(
+        client,
+        editing ? "updateEndpoint" : "addEndpoint"
+      )
 
       onDone()
     },
@@ -101,39 +89,6 @@ export function EndpointForm({ editing, onDone }: EndpointFormProps) {
       <fieldset disabled={save.isPending}>
         <FieldGroup className="gap-4">
           <Field>
-            <FieldLabel htmlFor="provider">Provider</FieldLabel>
-            <Select
-              disabled={save.isPending}
-              value={provider}
-              onValueChange={(value: Provider | null) => {
-                if (!value) {
-                  return
-                }
-
-                clearError()
-
-                setProvider(value)
-                setModel(presets[value].model)
-                setEndpoint(presets[value].endpoint)
-
-                if (keyInput.current) {
-                  keyInput.current.value = ""
-                }
-              }}
-            >
-              <SelectTrigger id="provider" className="w-full">
-                <SelectValue>{preset.label}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {Object.entries(presets).map(([id, item]) => (
-                  <SelectItem key={id} value={id}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field>
             <FieldLabel htmlFor="endpoint">Endpoint</FieldLabel>
             <Input
               id="endpoint"
@@ -150,11 +105,7 @@ export function EndpointForm({ editing, onDone }: EndpointFormProps) {
               }}
               placeholder="https://example.org/v1/chat/completions"
             />
-            <FieldDescription>
-              {provider === "dmr"
-                ? "Enable TCP access in Docker Model Runner."
-                : "Use HTTPS for remote servers."}
-            </FieldDescription>
+            <FieldDescription>Use HTTPS for remote servers.</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor="model">Model ID</FieldLabel>
@@ -187,7 +138,7 @@ export function EndpointForm({ editing, onDone }: EndpointFormProps) {
             <FieldDescription>
               {editing?.hasKey && !keepsKey
                 ? "Enter the key again to use it with the new URL."
-                : "Only for servers that require one, such as a hosted API. Leave it blank for Docker Model Runner. Saved securely in your Mac’s Keychain."}
+                : "Only for servers that require one, such as a hosted API. Saved securely in your Mac’s Keychain."}
             </FieldDescription>
           </Field>
           {!editing && (

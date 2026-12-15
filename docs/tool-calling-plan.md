@@ -23,7 +23,7 @@ One send produces one assistant reply. Gemma discovers `getTime` from its functi
 
 ## Adding another tool
 
-Implement [Tool](../engine/src/domain/tool.rs) under [tools](../engine/src/tools/). Supply its public definition and validate inputs inside the adapter. Inject its dependencies and register it in [main.rs](../engine/src/main.rs). The [runner](../engine/src/application/turn_runner.rs) uses the same registry for discovery and dispatch. The UI derives a label from the name and uses a wrench for unrecognized tools.
+Implement [Tool](../engine/src/domain/chat/tool.rs) under [tools](../engine/src/tools/). Supply its public definition and validate inputs inside the adapter. Inject its dependencies and register it in [main.rs](../engine/src/main.rs). The [runner](../engine/src/application/chat/turn_runner.rs) uses the same registry for discovery and dispatch. The UI derives a label from the name and uses a wrench for unrecognized tools.
 
 The clock accepts `{}` or an IANA zone such as `{"timeZone":"Asia/Tokyo"}`. Unqualified questions use the system time zone, falling back to UTC. One read returns `localTime`, `utcTime` and `timeZone`. A tool may opt into showing a plain-text result via `ToolOutput.display`. The client shows the clock reading under the activity row between reasoning sections. The model separately receives `ToolOutput.observation`. Model-generated text or reasoning may repeat the observation, so only return data appropriate for the user.
 

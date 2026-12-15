@@ -5,6 +5,10 @@ import { desktop } from "@/integrations/desktop"
 
 import { useIsSending } from "./use-is-sending"
 
+function logError(error: unknown) {
+  console.error(error)
+}
+
 /** Routes native menu actions to this window and syncs availability on focus. */
 export function useDesktopMenu() {
   const navigate = useNavigate()
@@ -23,24 +27,25 @@ export function useDesktopMenu() {
   })
 
   useEffect(() => {
-    const subscription = desktop.onNewChat(openChat)
+    const subscriptions = [
+      desktop.onNewChat(openChat),
+      desktop.onSettings(openSettings),
+    ]
 
-    return () => {
-      void subscription.then((unlisten) => unlisten())
+    for (const subscription of subscriptions) {
+      subscription.catch(logError)
     }
-  }, [])
-
-  useEffect(() => {
-    const subscription = desktop.onSettings(openSettings)
 
     return () => {
-      void subscription.then((unlisten) => unlisten())
+      for (const subscription of subscriptions) {
+        subscription.then((unlisten) => unlisten()).catch(() => {})
+      }
     }
   }, [])
 
   useEffect(() => {
     function syncMenu() {
-      void desktop.setNewChatEnabled(!sending)
+      desktop.setNewChatEnabled(!sending).catch(logError)
     }
 
     syncMenu()

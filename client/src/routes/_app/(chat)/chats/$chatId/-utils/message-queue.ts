@@ -1,6 +1,10 @@
 import type { Message, Prompt } from "@/features/chats/api"
 
-/** A generating assistant can precede multiple waiting user messages. */
+/**
+ * Splits a chat into its generating reply, the queued prompts behind it and a prompt still being sent.
+ * Returns the reply, the last queued message as the anchor for queue actions, the number of queued
+ * messages, and the pending prompt text until its message appears.
+ */
 export function messageQueue(messages: Message[], pending?: Prompt) {
   const reply = messages.find((message) => message.status === "generating")
 

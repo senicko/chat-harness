@@ -4,12 +4,14 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   DownloadIcon,
-  SearchIcon,
+  PauseIcon,
+  PlayIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react"
 
 import { ProgressRing } from "@/components/progress-ring"
+import { SearchInput } from "@/components/search-input"
 import {
   Section,
   SectionContent,
@@ -33,7 +35,6 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { FieldError } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
 import {
   Select,
   SelectContent,
@@ -41,27 +42,37 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
+import { invalidateChanged } from "@/features/chats/changes"
 import {
-  cancelInstall,
   installModel,
-  libraryOptions,
-  modelLabel,
+  pauseModel,
+  setModelAvailable,
   uninstallModel,
   type LibraryItem,
-} from "@/features/chats/inference"
+} from "@/features/inference/api"
+import { modelLabel } from "@/features/inference/models"
 import { formatBytes } from "@/lib/format-bytes"
+import { formatWholePercent, wholePercent } from "@/lib/format-percent"
 import { paginate } from "@/lib/paginate"
 import { cn } from "@/lib/utils"
-import { wholePercent } from "@/lib/whole-percent"
+
+import { ContextSize } from "./context-size"
 
 const pageSize = 5
 
-type Filter = "all" | "installed" | "available"
+const DOWNLOAD_METHODS = {
+  start: "installModel",
+  pause: "pauseModel",
+  cancel: "uninstallModel",
+} as const
+
+type Filter = "all" | "downloaded" | "missing"
 
 const filters: { value: Filter; label: string }[] = [
   { value: "all", label: "All models" },
-  { value: "installed", label: "Installed" },
-  { value: "available", label: "Not installed" },
+  { value: "downloaded", label: "Downloaded" },
+  { value: "missing", label: "Not downloaded" },
 ]
 
 /** Searchable, filterable and paged list of the models that run on this Mac. */
@@ -75,7 +86,7 @@ export function LocalModels({ models }: { models: LibraryItem[] }) {
 
   const uninstall = useMutation({
     mutationFn: uninstallModel,
-    onSettled: () => client.invalidateQueries({ queryKey: ["chats"] }),
+    onSettled: () => invalidateChanged(client, "uninstallModel"),
   })
 
   const search = query.trim().toLowerCase()
@@ -83,7 +94,7 @@ export function LocalModels({ models }: { models: LibraryItem[] }) {
   const matches = models.filter(
     (item) =>
       (filter === "all" ||
-        (item.status.state === "ready") === (filter === "installed")) &&
+        (item.status.state === "ready") === (filter === "downloaded")) &&
       modelLabel(item).toLowerCase().includes(search)
   )
 
@@ -94,25 +105,23 @@ export function LocalModels({ models }: { models: LibraryItem[] }) {
       <SectionHeader>
         <SectionTitle>On this Mac</SectionTitle>
         <SectionDescription>
-          Models download once and run locally with llama.cpp.
+          Models download once and run locally with llama.cpp. Switch on the
+          ones the model picker should offer.
         </SectionDescription>
       </SectionHeader>
       <SectionContent>
+        <ContextSize />
         <div className="flex gap-2">
-          <div className="relative flex-1">
-            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              type="search"
-              aria-label="Search models"
-              placeholder="Search models"
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value)
-                setPage(1)
-              }}
-              className="pl-7"
-            />
-          </div>
+          <SearchInput
+            aria-label="Search models"
+            placeholder="Search models"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value)
+              setPage(1)
+            }}
+            className="flex-1"
+          />
           <Select
             value={filter}
             onValueChange={(value: Filter | null) => {
@@ -196,11 +205,11 @@ export function LocalModels({ models }: { models: LibraryItem[] }) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Uninstall {removing && modelLabel(removing)}?
+              Delete {removing && modelLabel(removing)}?
             </AlertDialogTitle>
             <AlertDialogDescription>
               This frees {formatBytes(removing?.size ?? 0)} on this Mac. Chats
-              that use it can’t reply until you install it again.
+              that use it can’t reply until you download it again.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -215,7 +224,7 @@ export function LocalModels({ models }: { models: LibraryItem[] }) {
                 setRemoving(undefined)
               }}
             >
-              Uninstall
+              Delete
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -235,27 +244,38 @@ function LocalModel({
 
   const { status, model } = item
 
-  const action = useMutation({
-    mutationFn: (cancel: boolean) =>
-      cancel ? cancelInstall(model) : installModel(model),
-    onSettled: () =>
-      client.invalidateQueries({ queryKey: libraryOptions.queryKey }),
+  const download = useMutation({
+    mutationFn: (action: "start" | "pause" | "cancel") =>
+      action === "start"
+        ? installModel(model)
+        : action === "pause"
+          ? pauseModel(model)
+          : uninstallModel(model),
+    onSettled: (_data, _error, action) =>
+      invalidateChanged(client, DOWNLOAD_METHODS[action]),
+  })
+
+  const offer = useMutation({
+    mutationFn: (available: boolean) =>
+      setModelAvailable(item.revision, available),
+    onSettled: () => invalidateChanged(client, "setModelAvailable"),
   })
 
   const size = formatBytes(item.size ?? 0)
 
-  const percent =
-    status.state === "downloading"
-      ? wholePercent(status.received, status.total)
-      : 0
+  const transferring =
+    status.state === "downloading" || status.state === "paused"
 
-  const failure =
-    status.state === "failed"
-      ? "The model could not be downloaded or verified."
-      : action.error?.message
+  const percent = transferring ? wholePercent(status.received, status.total) : 0
+
+  const failure = download.error?.message ?? offer.error?.message
 
   const description =
-    status.state === "downloading" ? `Downloading ${percent}% of ${size}` : size
+    status.state === "downloading"
+      ? `Downloading ${formatWholePercent(status.received, status.total)} of ${size}`
+      : status.state === "paused"
+        ? `Paused at ${formatWholePercent(status.received, status.total)} of ${size}`
+        : size
 
   return (
     <SectionItem>
@@ -266,38 +286,75 @@ function LocalModel({
         </SectionItemDescription>
       </SectionItemText>
       {status.state === "ready" ? (
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label={"Uninstall " + model}
-          title="Uninstall"
-          onClick={onUninstall}
-        >
-          <Trash2Icon />
-        </Button>
-      ) : status.state === "downloading" ? (
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label={"Cancel " + model}
-          title="Cancel download"
-          className="relative"
-          disabled={action.isPending}
-          onClick={() => action.mutate(true)}
-        >
-          <ProgressRing value={percent} aria-hidden className="size-6" />
-          <XIcon className="absolute size-3" />
-        </Button>
+        <>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={"Delete " + model}
+            title="Delete"
+            onClick={onUninstall}
+          >
+            <Trash2Icon />
+          </Button>
+          <Switch
+            aria-label={"Offer " + model + " in the model picker"}
+            title="Offer in the model picker"
+            checked={item.available}
+            disabled={offer.isPending}
+            onCheckedChange={(available) => offer.mutate(available)}
+          />
+        </>
+      ) : transferring ? (
+        <div className="flex items-center gap-2">
+          <ProgressRing
+            value={percent}
+            aria-label={"Download progress of " + model}
+            className={cn(status.state === "paused" && "opacity-50")}
+          />
+          {status.state === "paused" ? (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={"Resume downloading " + model}
+              title="Resume download"
+              disabled={download.isPending}
+              onClick={() => download.mutate("start")}
+            >
+              <PlayIcon />
+            </Button>
+          ) : (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={"Pause downloading " + model}
+              title="Pause download"
+              disabled={download.isPending}
+              onClick={() => download.mutate("pause")}
+            >
+              <PauseIcon />
+            </Button>
+          )}
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={"Cancel downloading " + model}
+            title="Cancel download"
+            disabled={download.isPending}
+            onClick={() => download.mutate("cancel")}
+          >
+            <XIcon />
+          </Button>
+        </div>
       ) : (
         <Button
           size="sm"
           variant="outline"
-          aria-label={"Install " + model}
-          disabled={action.isPending}
-          onClick={() => action.mutate(false)}
+          aria-label={"Download " + model}
+          disabled={download.isPending}
+          onClick={() => download.mutate("start")}
         >
           <DownloadIcon />
-          {status.state === "failed" ? "Retry" : "Install"}
+          Download
         </Button>
       )}
     </SectionItem>

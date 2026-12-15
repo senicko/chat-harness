@@ -14,7 +14,7 @@ The engine communicates with Tauri over private pipes. It needs no certificate o
 4. In an existing chat, show the saved destination and model. Allow edits while idle. Before switching destinations, show the new host and explain that the next send includes completed conversation history. Include any paused queued messages in that warning. Selecting a model sends no chat data and starts no work.
 5. If the provider is unavailable, show the failure and a way to edit settings. Preserve the transcript and waiting prompts. Never silently retry on another provider.
 
-DMR remains an external service. For local inference the Rust sidecar starts the bundled `llama-completion` CLI once per reply. It passes the conversation on stdin, streams UTF-8 from stdout and drops the child on cancellation. The CLI runs offline. Prompts stay out of process arguments and temporary files.
+For local inference the Rust sidecar starts the bundled `llama-server` in router mode at launch and stops it on exit. It listens on a Unix socket in the app data directory, downloads models from Hugging Face into that directory, loads a model on its first request and serves chat completions and embeddings. Prompts stay out of process arguments and temporary files.
 
 ## Engine boundaries
 
@@ -74,7 +74,7 @@ Implement `MessageEventLog` in `infrastructure/events/memory.rs` with ordered en
 
 Resolve the model at the start of each turn.
 
-1. Store the desktop selection and a revision with the chat. Persist the new-chat default separately. Use `getInference` and `chooseModel` with an optional chat ID. Manage the library with `listModels`, `installModel`, `cancelInstall`, `addEndpoint` and `hideModel`. The makeDefault flag on a new endpoint updates the default in the same transaction. Return only non-secret fields and whether a key is configured.
+1. Store the desktop selection and a revision with the chat. Persist the new-chat default separately. Use `getInference` and `chooseModel` with an optional chat ID. Manage the library with `listModels`, `installModel`, `uninstallModel`, `setModelAvailable`, `addEndpoint` and `hideModel`. The makeDefault flag on a new endpoint updates the default in the same transaction. Return only non-secret fields and whether a key is configured.
 2. Check the expected revision on settings edits, new submissions and Send now in the same transaction that reads the chat's queue state. Reject edits while generating. On a stale selection, refresh the window and preserve the draft. Resolve duplicate prompt IDs before treating a retry as new work.
 3. Pass the chat ID into `TurnRunner::run`. Resolve the selection there once through `LlmProviderResolver`, within the existing deadline and cancellation boundary. Use that provider for every round of the reply. Keep the tool registry shared. A resolution failure follows the existing failed-turn path and pauses the queue.
 
@@ -90,7 +90,7 @@ Private pipes remove the desktop chat listener. They do not isolate an external 
 
 [ChatApi](../client/src/features/chats/api.ts) defines requests and reply subscriptions. The [desktop adapter](../client/src/features/chats/desktop-api.ts) forwards them through the [Tauri bridge](../client/src/integrations/sidecar/). Route hooks reconstruct the timeline, invalidate queries and handle queue controls.
 
-[Inference queries](../client/src/features/chats/inference.ts) key selections by chat ID. New chats use the draft selection. Once a chat is created, a failed first send restores its draft in that chat. Settings and saved model changes propagate to other windows.
+[Inference queries](../client/src/features/inference/queries.ts) key selections by chat ID. New chats use the draft selection. Once a chat is created, a failed first send restores its draft in that chat. Settings and saved model changes propagate to other windows.
 
 ## Verification
 

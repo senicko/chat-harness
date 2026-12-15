@@ -1,38 +1,49 @@
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
     Server,
-    protocol::{Command, Request},
+    protocol::{Command, ContextTokens, Request},
 };
 use crate::{
     application::inference::Endpoint,
-    transport::wire::{ChatDto, MessageDto, ReplyAction},
+    transport::wire::{
+        ArchivedChatDto, AttachmentDto, ChatDto, IndexDto, LibraryItemDto, MessageDto, ReplyAction,
+        SelectionDto, ThinkingDto,
+    },
 };
 
+/// Encodes each item as the transfer object D.
+fn listed<D: Serialize>(items: Vec<impl Into<D>>) -> Value {
+    json!(items.into_iter().map(Into::into).collect::<Vec<D>>())
+}
+
+/// The result of a command that answers with nothing.
+fn empty((): ()) -> Value {
+    json!({})
+}
+
 impl Server {
+    /// Runs one request and returns its result, or None when the request answers by itself.
     pub(super) async fn execute(&self, request: Request) -> anyhow::Result<Option<Value>> {
-        let service = &self.chats;
-        let settings = &self.inference;
+        let service = &self.services.chats;
+        let settings = &self.services.inference;
+        let attachments = &self.services.attachments;
+
         let value = match request.command {
-            Command::ListChats {} => json!(
-                service
-                    .list_chats()
-                    .await?
-                    .into_iter()
-                    .map(ChatDto::from)
-                    .collect::<Vec<_>>()
-            ),
+            Command::ListChats {} => listed::<ChatDto>(service.list_chats().await?),
+            Command::ListArchivedChats {} => {
+                listed::<ArchivedChatDto>(service.list_archived_chats().await?)
+            }
+            Command::ArchiveChat { chat_id } => empty(service.archive_chat(chat_id).await?),
+            Command::RestoreChat { chat_id } => empty(service.restore_chat(chat_id).await?),
+            Command::DeleteChat { chat_id } => empty(service.delete_chat(chat_id).await?),
             Command::CreateChat { title, revision } => {
                 json!(ChatDto::from(service.create_chat(title, revision).await?))
             }
-            Command::ListMessages { chat_id } => json!(
-                service
-                    .list_messages(chat_id)
-                    .await?
-                    .into_iter()
-                    .map(MessageDto::from)
-                    .collect::<Vec<_>>()
-            ),
+            Command::ListMessages { chat_id } => {
+                listed::<MessageDto>(service.list_messages(chat_id).await?)
+            }
             Command::SendMessage {
                 chat_id,
                 content,
@@ -42,6 +53,7 @@ impl Server {
                 let result = service
                     .send(chat_id, content, client_request_id, revision)
                     .await?;
+
                 json!(MessageDto::from(result))
             }
             Command::StopReply { chat_id, reply_id } => {
@@ -56,38 +68,41 @@ impl Server {
                 let result = service
                     .send_now(chat_id, queued_id, expected_reply_id, revision)
                     .await?;
+
                 json!(ReplyAction::from(result))
             }
-            Command::GetInference { chat_id } => json!(settings.current(chat_id).await?),
+            Command::GetInference { chat_id } => {
+                json!(SelectionDto::from(settings.current(chat_id).await?))
+            }
             Command::AddEndpoint {
                 provider,
                 model,
                 endpoint,
                 key,
                 make_default,
-            } => json!(
+            } => json!(SelectionDto::from(
                 settings
                     .add(Endpoint {
-                        provider,
+                        provider: provider.into(),
                         model,
                         endpoint,
                         key,
                         make_default
                     })
                     .await?
-            ),
+            )),
             Command::UpdateEndpoint {
                 revision,
                 provider,
                 model,
                 endpoint,
                 key,
-            } => json!(
+            } => json!(SelectionDto::from(
                 settings
                     .update(
                         revision,
                         Endpoint {
-                            provider,
+                            provider: provider.into(),
                             model,
                             endpoint,
                             key,
@@ -95,29 +110,69 @@ impl Server {
                         }
                     )
                     .await?
-            ),
-            Command::ListModels {} => json!(settings.library().await?),
+            )),
+            Command::ListModels {} => listed::<LibraryItemDto>(settings.library().await?),
             Command::ChooseModel {
                 chat_id,
                 expected,
                 revision,
-            } => json!(settings.choose(chat_id, expected, revision).await?),
-            Command::HideModel { revision } => {
-                settings.hide(revision).await?;
-                json!({})
+            } => json!(SelectionDto::from(
+                settings.choose(chat_id, expected, revision).await?
+            )),
+            Command::GetThinking {} => json!(ThinkingDto::from(settings.thinking().await?)),
+            Command::SetThinking { level } => {
+                json!(ThinkingDto::from(
+                    settings.set_thinking(level.into()).await?
+                ))
             }
-            Command::InstallModel { model } => {
-                settings.install(&model)?;
-                json!({})
+            Command::GetContextSize {} => json!(settings.context_size().await?.tokens()),
+            Command::SetContextSize {
+                tokens: ContextTokens(size),
+            } => json!(settings.set_context_size(size).await?.tokens()),
+            Command::GetExtractionModel {} => {
+                json!(SelectionDto::from(settings.extraction().await?))
             }
-            Command::CancelInstall { model } => {
-                settings.cancel_install(&model)?;
-                json!({})
+            Command::ChooseExtractionModel { revision } => {
+                json!(SelectionDto::from(
+                    settings.choose_extraction(revision).await?
+                ))
             }
-            Command::UninstallModel { model } => {
-                settings.uninstall(&model)?;
-                json!({})
+            Command::HideModel { revision } => empty(settings.unlist_endpoint(revision).await?),
+            Command::InstallModel { model } => empty(settings.install(&model).await?),
+            Command::PauseModel { model } => empty(settings.pause(&model).await?),
+            Command::UninstallModel { model } => empty(settings.uninstall(&model).await?),
+            Command::SetModelAvailable {
+                revision,
+                available,
+            } => empty(settings.set_local_listed(revision, available).await?),
+            Command::ListAttachments { chat_id } => {
+                listed::<AttachmentDto>(attachments.list(chat_id).await?)
             }
+            Command::AttachDocument { chat_id, path } => {
+                json!(AttachmentDto::from(
+                    attachments.attach(chat_id, path).await?
+                ))
+            }
+            Command::RelinkAttachment {
+                chat_id,
+                attachment_id,
+                path,
+                replace,
+            } => json!(AttachmentDto::from(
+                attachments
+                    .relink(chat_id, attachment_id, path, replace)
+                    .await?
+            )),
+            Command::DetachAttachment {
+                chat_id,
+                attachment_id,
+            } => empty(attachments.detach(chat_id, attachment_id).await?),
+            Command::IndexDocument {
+                chat_id,
+                attachment_id,
+            } => json!(IndexDto::from(
+                self.services.indexing.index(chat_id, attachment_id).await?
+            )),
             Command::Subscribe {
                 chat_id,
                 reply_id,
@@ -125,14 +180,18 @@ impl Server {
                 subscription_id,
             } => {
                 let stream = service.events(chat_id, reply_id, after).await?;
+
                 self.subscribe(&request.id, subscription_id, stream).await?;
+
                 return Ok(None);
             }
             Command::Unsubscribe { subscription_id } => {
-                self.subscriptions.lock().unwrap().remove(&subscription_id);
+                self.subscriptions.lock().remove(&subscription_id);
+
                 json!({})
             }
         };
+
         Ok(Some(value))
     }
 }

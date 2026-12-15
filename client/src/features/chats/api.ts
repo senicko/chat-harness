@@ -1,4 +1,4 @@
-import { desktopApi } from "./desktop-api"
+import { sidecar } from "@/integrations/sidecar"
 
 export type ChatId = string
 export type MessageId = string
@@ -7,6 +7,13 @@ export interface Chat {
   id: ChatId
   title: string
   generating: boolean
+}
+
+export interface ArchivedChat {
+  id: ChatId
+  title: string
+  /** Seconds since the Unix epoch. */
+  archivedAt: number
 }
 
 export type MessageRole = "user" | "assistant"
@@ -19,6 +26,8 @@ export interface ToolActivity {
   status: "running" | "completed" | "interrupted" | "failed"
   /** Optional plain text supplied for the activity timeline. */
   result?: string
+  /** Optional structured result in a shape that depends on the tool. */
+  details?: unknown
 }
 
 export type MessagePart =
@@ -55,34 +64,68 @@ export type ReplyEvent =
   | { event: "reasoning" | "delta"; data: ReplyDelta }
   | { event: "tool"; data: ToolActivity }
 
-export interface ChatApi {
-  listChats(): Promise<Chat[]>
-  createChat(title: string, revision: string): Promise<Chat>
-  listMessages(chatId: ChatId): Promise<Message[]>
-  sendMessage(chatId: ChatId, prompt: Prompt): Promise<Message>
-  stopReply(
-    chatId: ChatId,
-    replyId: MessageId
-  ): Promise<{ action: "interruptRequested" | "stale" }>
-  sendNow(
-    chatId: ChatId,
-    queuedId: MessageId,
-    expectedReplyId: MessageId | null,
-    revision: string
-  ): Promise<{ action: "interruptRequested" | "stale" | "started" }>
-  subscribe(
-    chatId: ChatId,
-    replyId: MessageId,
-    receive: (event: ReplyEvent) => void
-  ): () => void
-}
+/** Chats shown in the sidebar. */
+export const listChats = () => sidecar.request<Chat[]>("listChats")
 
-export const {
-  listChats,
-  createChat,
-  listMessages,
-  sendMessage,
-  stopReply,
-  sendNow,
-  subscribe,
-}: ChatApi = desktopApi
+/** Creates an empty chat that uses the model with the given revision. */
+export const createChat = (title: string, revision: string) =>
+  sidecar.request<Chat>("createChat", { title, revision })
+
+/** Chats hidden from the sidebar. */
+export const listArchivedChats = () =>
+  sidecar.request<ArchivedChat[]>("listArchivedChats")
+
+/** Hides a chat from the sidebar until it is restored. */
+export const archiveChat = (chatId: ChatId) =>
+  sidecar.request<void>("archiveChat", { chatId })
+
+/** Brings an archived chat back to the sidebar. */
+export const restoreChat = (chatId: ChatId) =>
+  sidecar.request<void>("restoreChat", { chatId })
+
+/** Deletes a chat with its messages for good. Fails while a reply is generating. */
+export const deleteChat = (chatId: ChatId) =>
+  sidecar.request<void>("deleteChat", { chatId })
+
+/** Messages of a chat, oldest first. */
+export const listMessages = (chatId: ChatId) =>
+  sidecar.request<Message[]>("listMessages", { chatId })
+
+/** Sends a prompt and resolves the saved user message. */
+export const sendMessage = (chatId: ChatId, prompt: Prompt) =>
+  sidecar.request<Message>("sendMessage", { chatId, ...prompt })
+
+/** Asks the engine to stop a reply. Stale means the reply had already ended. */
+export const stopReply = (chatId: ChatId, replyId: MessageId) =>
+  sidecar.request<{ action: "interruptRequested" | "stale" }>("stopReply", {
+    chatId,
+    replyId,
+  })
+
+/**
+ * Answers a queued prompt next, interrupting the expected running reply.
+ * Stale means the running reply was not the expected one.
+ */
+export const sendNow = (
+  chatId: ChatId,
+  queuedId: MessageId,
+  expectedReplyId: MessageId | null,
+  revision: string
+) =>
+  sidecar.request<{ action: "interruptRequested" | "stale" | "started" }>(
+    "sendNow",
+    { chatId, queuedId, expectedReplyId, revision }
+  )
+
+/**
+ * Streams the events of a reply, replaying the ones already sent, and returns the unsubscribe function.
+ * Receives disconnected when the stream could not start.
+ */
+export const subscribe = (
+  chatId: ChatId,
+  replyId: MessageId,
+  receive: (event: ReplyEvent) => void
+) =>
+  sidecar.subscribe<ReplyEvent>({ chatId, replyId }, receive, () =>
+    receive({ event: "disconnected" })
+  )

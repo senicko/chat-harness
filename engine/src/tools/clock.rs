@@ -1,8 +1,29 @@
 use async_trait::async_trait;
 use jiff::{Timestamp, tz::TimeZone};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
-use crate::domain::tool::{Tool, ToolDefinition, ToolError, ToolOutput};
+use super::arguments;
+use crate::domain::chat::tool::{
+    Availability, Tool, ToolContext, ToolDefinition, ToolError, ToolOutput,
+};
+
+const INSTRUCTIONS: &str = concat!(
+    "Call getTime for the current date or time. ",
+    "Get a fresh reading for each new question."
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Arguments {
+    #[serde(default, deserialize_with = "present")]
+    time_zone: Option<String>,
+}
+
+/// Reads an optional text argument that may be left out but not set to null.
+fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
 
 pub struct GetTimeTool {
     definition: ToolDefinition,
@@ -58,17 +79,23 @@ impl Tool for GetTimeTool {
         &self.definition
     }
 
-    /// Projects one instant into the requested zone and UTC, defaulting to the configured zone.
-    async fn execute(&self, mut arguments: Map<String, Value>) -> Result<ToolOutput, ToolError> {
-        let zone = match arguments.remove("timeZone") {
-            Some(Value::String(name)) => resolve_zone(&name)?,
-            None => self.default_zone.clone(),
-            _ => return Err(ToolError::InvalidArguments),
-        };
-
-        if !arguments.is_empty() {
-            return Err(ToolError::InvalidArguments);
+    async fn availability(&self, _context: ToolContext) -> Availability {
+        Availability::Offered {
+            instructions: Some(INSTRUCTIONS.into()),
         }
+    }
+
+    /// Projects one instant into the requested zone and UTC, defaulting to the configured zone.
+    async fn execute(
+        &self,
+        _context: ToolContext,
+        arguments: Map<String, Value>,
+    ) -> Result<ToolOutput, ToolError> {
+        let Arguments { time_zone } = arguments::parse(arguments)?;
+        let zone = match time_zone {
+            Some(name) => resolve_zone(&name)?,
+            None => self.default_zone.clone(),
+        };
 
         let instant = (self.now)();
         let local = instant.to_zoned_datetime(zone);
@@ -88,6 +115,8 @@ impl Tool for GetTimeTool {
                 local.strftime("%Y-%m-%d %H:%M:%S"),
                 local.strftime("%:z")
             )),
+            details: None,
+            instructions: None,
         })
     }
 }
@@ -96,11 +125,17 @@ impl Tool for GetTimeTool {
 mod tests {
     use super::*;
 
+    fn context() -> ToolContext {
+        ToolContext {
+            chat_id: uuid::Uuid::nil(),
+        }
+    }
+
     #[tokio::test]
     async fn one_instant_in_the_default_or_requested_zone() {
         let clock =
             GetTimeTool::new("Europe/Warsaw", || "2026-12-13T13:37:52Z".parse().unwrap()).unwrap();
-        let result = clock.execute(Map::new()).await.unwrap();
+        let result = clock.execute(context(), Map::new()).await.unwrap();
         assert_eq!(
             result.observation,
             json!({
@@ -111,7 +146,7 @@ mod tests {
         );
 
         let kathmandu = Map::from_iter([("timeZone".into(), json!("Asia/Kathmandu"))]);
-        let result = clock.execute(kathmandu).await.unwrap();
+        let result = clock.execute(context(), kathmandu).await.unwrap();
         assert_eq!(result.observation["localTime"], "2026-12-13T19:22:52+05:45");
     }
 
@@ -119,7 +154,7 @@ mod tests {
     async fn daylight_saving_can_change_the_date() {
         let clock =
             GetTimeTool::new("Europe/Warsaw", || "2026-07-01T22:30:00Z".parse().unwrap()).unwrap();
-        let result = clock.execute(Map::new()).await.unwrap();
+        let result = clock.execute(context(), Map::new()).await.unwrap();
         assert_eq!(result.observation["localTime"], "2026-07-02T00:30:00+02:00");
     }
 
@@ -131,7 +166,7 @@ mod tests {
             GetTimeTool::new("Europe/Warsaw", || "2026-10-25T01:30:00Z".parse().unwrap()).unwrap();
 
         for (clock, offset) in [(earlier, "+02:00"), (later, "+01:00")] {
-            let result = clock.execute(Map::new()).await.unwrap();
+            let result = clock.execute(context(), Map::new()).await.unwrap();
             assert_eq!(
                 result.observation["localTime"],
                 format!("2026-10-25T02:30:00{offset}")
@@ -157,7 +192,9 @@ mod tests {
             json!({"extra":true}),
         ] {
             assert!(matches!(
-                clock.execute(input.as_object().unwrap().clone()).await,
+                clock
+                    .execute(context(), input.as_object().unwrap().clone())
+                    .await,
                 Err(ToolError::InvalidArguments)
             ));
         }

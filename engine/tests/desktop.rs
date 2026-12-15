@@ -231,7 +231,7 @@ async fn switching_models_forwards_only_the_selected_chats_completed_history() {
 }
 
 #[tokio::test]
-async fn the_library_only_offers_verified_models_and_preserves_chat_selections() {
+async fn the_library_lists_local_models_and_preserves_chat_selections() {
     let dir = Directory::new();
     let mut session = Session::start(&dir.0).await;
     let items = session.call("listModels", json!({})).await;
@@ -242,9 +242,7 @@ async fn the_library_only_offers_verified_models_and_preserves_chat_selections()
             .iter()
             .all(|m| m["status"]["state"] == "missing" && m["size"].as_u64().unwrap() > 0)
     );
-    session
-        .call("uninstallModel", json!({"model":models[0]["model"]}))
-        .await;
+    assert!(models.iter().all(|m| m["available"] == true));
     assert_eq!(
         session
             .request("uninstallModel", json!({"model":"Unknown"}))
@@ -428,4 +426,93 @@ fn accepts_only_loopback_http_and_clean_https_endpoints() {
     ] {
         assert!(validate_endpoint(endpoint).is_err());
     }
+}
+
+#[tokio::test]
+async fn attachments_round_trip_over_ipc() {
+    let dir = Directory::new();
+    let mut session = Session::start(&dir.0).await;
+    let (chat, _) = session.configure(&endpoint("alpha").await, "alpha").await;
+
+    let path = dir.0.join("book.pdf");
+    std::fs::write(&path, "%PDF-1.7\nbook").unwrap();
+
+    let attached = session
+        .call("attachDocument", json!({"chatId":chat,"path":path}))
+        .await;
+    assert_eq!(attached["name"], "book.pdf");
+    assert_eq!(attached["available"], true);
+    assert_eq!(
+        session
+            .call("listAttachments", json!({"chatId":chat}))
+            .await,
+        json!([attached])
+    );
+
+    let other = dir.0.join("other.pdf");
+    std::fs::write(&other, "%PDF-1.7\nother").unwrap();
+    let mismatch = session
+        .request(
+            "relinkAttachment",
+            json!({"chatId":chat,"attachmentId":attached["id"],"path":other}),
+        )
+        .await;
+    assert_eq!(mismatch["code"], "mismatch");
+
+    let missing = session
+        .request("listAttachments", json!({"chatId":Uuid::now_v7()}))
+        .await;
+    assert_eq!(missing["code"], "notFound");
+
+    session
+        .call(
+            "detachAttachment",
+            json!({"chatId":chat,"attachmentId":attached["id"]}),
+        )
+        .await;
+    assert_eq!(
+        session
+            .call("listAttachments", json!({"chatId":chat}))
+            .await,
+        json!([])
+    );
+
+    session.close().await;
+}
+
+#[tokio::test]
+async fn archived_chats_leave_the_list_until_restored_or_deleted() {
+    let dir = Directory::new();
+    let mut session = Session::start(&dir.0).await;
+    let (chat, _) = session.configure(&endpoint("alpha").await, "alpha").await;
+
+    let path = dir.0.join("book.pdf");
+    std::fs::write(&path, "%PDF-1.7\nbook").unwrap();
+    session
+        .call("attachDocument", json!({"chatId":chat,"path":path}))
+        .await;
+
+    session.call("archiveChat", json!({"chatId":chat})).await;
+    assert_eq!(session.call("listChats", json!({})).await, json!([]));
+    let archived = session.call("listArchivedChats", json!({})).await;
+    assert_eq!(archived[0]["id"], chat);
+    assert!(archived[0]["archivedAt"].as_i64().unwrap() > 0);
+
+    session.call("restoreChat", json!({"chatId":chat})).await;
+    assert_eq!(session.call("listChats", json!({})).await[0]["id"], chat);
+    assert_eq!(
+        session.call("listArchivedChats", json!({})).await,
+        json!([])
+    );
+
+    session.call("deleteChat", json!({"chatId":chat})).await;
+    assert_eq!(session.call("listChats", json!({})).await, json!([]));
+    let gone = session
+        .request("listMessages", json!({"chatId":chat}))
+        .await;
+    assert_eq!(gone["code"], "notFound");
+    let again = session.request("deleteChat", json!({"chatId":chat})).await;
+    assert_eq!(again["code"], "notFound");
+
+    session.close().await;
 }

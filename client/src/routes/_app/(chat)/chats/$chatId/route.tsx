@@ -1,44 +1,51 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { createFileRoute, notFound } from "@tanstack/react-router"
-import { ArrowDownIcon } from "lucide-react"
 
-import { inferenceOptions } from "@/features/chats/inference"
-import { PromptInput } from "@/components/prompt-input"
 import { RouteNotFound } from "@/components/route-not-found"
-import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
+import { canEmbed } from "@/features/attachments/api"
 import type { ChatId } from "@/features/chats/api"
 import {
-  chatKeys,
   chatsQueryOptions,
   messagesQueryOptions,
 } from "@/features/chats/queries"
-import { useStickToBottom } from "@/hooks/use-stick-to-bottom"
+import { inferenceQueryOptions } from "@/features/inference/queries"
 import { SidecarError } from "@/integrations/sidecar"
 
-import { InferencePicker } from "../../-components/inference-picker"
-import { useInference } from "../../-hooks/use-inference"
-import { ComposerError } from "../../-components/composer-error"
 import { PageHeader } from "../../../-components/page-header"
-import { useDraft } from "../../-hooks/use-draft"
+import { Composer } from "../../-components/composer"
+import { useInference } from "../../-hooks/use-inference"
+import { useReadingState } from "../../-hooks/use-reading-state"
+import { AttachmentsCard } from "./-components/attachments-card"
+import { DocumentPane } from "./-components/document-pane"
+import { EmbedDialog } from "./-components/embed-dialog"
+import { JumpToLatest } from "./-components/jump-to-latest"
 import { MessageList } from "./-components/message-list"
+import { ReadingPanes } from "./-components/reading-panes"
+import { ReplaceDialog } from "./-components/replace-dialog"
+import { useAttachments } from "./-hooks/use-attachments"
+import { useChatComposer } from "./-hooks/use-chat-composer"
 import { useReplyAction } from "./-hooks/use-reply-action"
 import { useReplyStream } from "./-hooks/use-reply-stream"
 import { useSendMessage } from "./-hooks/use-send-message"
+import { useStickToBottom } from "./-hooks/use-stick-to-bottom"
+import { citedAttachment, parseCitation } from "./-utils/citations"
 import { messageQueue } from "./-utils/message-queue"
+import { openDocuments } from "./-utils/open-documents"
 
 export const Route = createFileRoute("/_app/(chat)/chats/$chatId")({
   loader: async ({ context: { queryClient }, params: { chatId } }) => {
     try {
-      await queryClient.query({
-        ...messagesQueryOptions(chatId),
-        staleTime: "static",
-      })
-
-      await queryClient.query({
-        ...inferenceOptions(chatId),
-        staleTime: "static",
-      })
+      await Promise.all([
+        queryClient.query({
+          ...messagesQueryOptions(chatId),
+          staleTime: "static",
+        }),
+        queryClient.query({
+          ...inferenceQueryOptions(chatId),
+          staleTime: "static",
+        }),
+      ])
     } catch (error) {
       if (
         error instanceof SidecarError &&
@@ -84,13 +91,12 @@ function ChatPage() {
 }
 
 function Conversation({ chatId }: { chatId: ChatId }) {
-  const queryClient = useQueryClient()
   const title = useChatTitle(chatId)
   const history = useQuery(messagesQueryOptions(chatId))
   const send = useSendMessage(chatId)
   const inference = useInference(chatId)
-  const replyAction = useReplyAction(chatId)
-  const [draft, setDraft] = useDraft(chatId)
+  const reading = useReadingState(chatId)
+  const attachments = useAttachments(chatId)
 
   const {
     ref: scrollRef,
@@ -99,7 +105,6 @@ function Conversation({ chatId }: { chatId: ChatId }) {
   } = useStickToBottom<HTMLDivElement>()
 
   const messages = history.data ?? []
-  const historyFailed = history.isError
 
   const { reply, anchor, count, pendingPrompt } = messageQueue(
     messages,
@@ -107,140 +112,132 @@ function Conversation({ chatId }: { chatId: ChatId }) {
   )
 
   const streamed = useReplyStream(chatId, reply?.id)
+  const replyAction = useReplyAction(
+    chatId,
+    reply?.id,
+    inference.selection?.revision
+  )
 
-  const shownMessages = reply
-    ? messages.map((message) =>
-        message.id === reply.id ? { ...message, ...streamed } : message
-      )
-    : messages
+  const shownMessages =
+    reply && streamed
+      ? messages.map((message) =>
+          message.id === reply.id ? { ...message, ...streamed } : message
+        )
+      : messages
 
-  const submit = () => {
-    if (!inference.selection) {
-      return
+  const composer = useChatComposer({
+    chatId,
+    history,
+    send,
+    inference,
+    replyAction,
+    attachments,
+    replying: !!reply,
+    queued: count,
+    onSubmit: () => scrollToBottom(),
+  })
+
+  const documents = openDocuments(reading.tabs, attachments.attachments)
+
+  const openCitation = (url: string) => {
+    const citation = parseCitation(url)
+    const attachment =
+      citation && citedAttachment(attachments.attachments, citation)
+
+    if (citation && attachment) {
+      reading.openDocument(attachment.id, citation.page)
     }
-
-    const content = draft.trim()
-
-    setDraft("")
-    scrollToBottom()
-
-    send.mutate({
-      content,
-      revision: inference.selection.revision,
-      clientRequestId: crypto.randomUUID(),
-    })
   }
 
-  const reload = () => {
-    send.reset()
-    void inference.reload()
-    replyAction.reset()
-
-    void Promise.all([
-      queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) }),
-      queryClient.invalidateQueries({ queryKey: chatKeys.list }),
-    ])
-  }
-
-  const actionsDisabled =
-    historyFailed ||
-    inference.change.isPending ||
-    send.isPending ||
-    replyAction.isPending
-
-  const jumpToLatest = () => scrollToBottom({ animated: true })
-
-  const error = historyFailed
-    ? history.error
-    : (send.error ?? replyAction.error ?? inference.error)
+  const attachmentsError =
+    attachments.error ??
+    (reading.attachFailure ? new Error(reading.attachFailure) : null)
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      <div
-        ref={scrollRef}
-        className="transcript-scroller min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+    <div className="relative flex min-h-0 flex-1">
+      <ReadingPanes
+        documentPane={
+          documents.active && (
+            <DocumentPane
+              tabs={documents.open}
+              active={documents.active}
+              onActivate={reading.openDocument}
+              onClose={reading.closeDocument}
+              onRelink={attachments.startRelink}
+              onMissing={attachments.refresh}
+              pageRequest={reading.pageRequest}
+              className="flex-1 pt-12"
+            />
+          )
+        }
       >
-        <div className="flex min-h-full flex-col">
-          <MessageList
-            messages={shownMessages}
-            pendingPrompt={pendingPrompt}
-            queue={
-              anchor && {
-                id: anchor.id,
-                count,
-                disabled: actionsDisabled || inference.unavailable,
-                sendNow: () => {
-                  if (!inference.selection) {
-                    return
-                  }
-
-                  replyAction.mutate({
-                    revision: inference.selection.revision,
-                    type: "sendNow",
-                    queuedId: anchor.id,
-                    expectedReplyId: reply?.id ?? null,
-                  })
-                },
+        <div
+          ref={scrollRef}
+          className="transcript-scroller @container min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+        >
+          <div className="flex min-h-full flex-col">
+            <MessageList
+              messages={shownMessages}
+              pendingPrompt={pendingPrompt}
+              onAppLink={openCitation}
+              queue={
+                anchor && {
+                  id: anchor.id,
+                  count,
+                  disabled: composer.disabled,
+                  sendNow: () => replyAction.sendNow(anchor.id),
+                }
               }
-            }
-          />
-          <div className="sticky bottom-0 z-10 mt-auto">
-            <div className="relative mx-auto w-full max-w-3xl px-4 pt-2">
+            />
+            <div className="sticky bottom-0 z-10 mt-auto bg-[linear-gradient(to_bottom,transparent,var(--background)_2rem)] pt-2 pb-3">
               {!atBottom && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  aria-label="Jump to latest"
-                  onClick={jumpToLatest}
-                  className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2 rounded-full bg-background/70 shadow-sm backdrop-blur-sm dark:bg-background/70"
-                >
-                  <ArrowDownIcon />
-                </Button>
+                <JumpToLatest
+                  onJump={() => scrollToBottom({ animated: true })}
+                  className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2"
+                />
               )}
-              <div className="relative isolate">
-                <div
-                  aria-hidden
-                  className="absolute top-[calc(50%-0.5rem)] bottom-0 left-1/2 -z-10 w-screen -translate-x-1/2 bg-[linear-gradient(to_bottom,transparent,var(--background)_1rem)]"
-                />
-                <PromptInput
-                  value={draft}
-                  onValueChange={setDraft}
-                  onSubmit={submit}
-                  onStop={
-                    reply &&
-                    (() =>
-                      replyAction.mutate({ type: "stop", replyId: reply.id }))
-                  }
-                  disabled={actionsDisabled || inference.unavailable}
-                  autoFocus
-                />
-              </div>
-            </div>
-            <div className="bg-background">
-              <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 pt-2 pb-3">
-                <InferencePicker
-                  inference={inference}
-                  existing
-                  queued={count}
-                  disabled={actionsDisabled || !!reply}
-                />
-                {error && (
-                  <ComposerError
-                    message={error.message}
-                    onReload={reload}
-                    reloading={history.isFetching}
-                    className="rounded-2xl bg-background/70 py-1.5 backdrop-blur-md"
-                  />
-                )}
-              </div>
+              <Composer controller={composer} />
             </div>
           </div>
         </div>
-      </div>
+        {(attachments.attachments.length > 0 || attachmentsError) && (
+          <AttachmentsCard
+            attachments={attachments.attachments}
+            activeId={documents.active?.id}
+            error={attachmentsError}
+            busy={attachments.busy}
+            collapsed={reading.cardCollapsed}
+            onCollapsedChange={reading.setCardCollapsed}
+            onOpen={reading.openDocument}
+            onRelink={attachments.startRelink}
+            onDetach={attachments.detach}
+            onEmbed={(id) => attachments.embed([id])}
+            onReveal={attachments.reveal}
+            className="absolute top-13.5 right-2 z-20 max-w-[calc(100%-1rem)]"
+          />
+        )}
+      </ReadingPanes>
+      <EmbedDialog
+        documents={attachments.attachments.filter(
+          (attachment) =>
+            reading.embedOffer.includes(attachment.id) && canEmbed(attachment)
+        )}
+        onEmbed={() => {
+          attachments.embed(reading.embedOffer)
+
+          reading.dismissEmbedOffer()
+        }}
+        onDismiss={reading.dismissEmbedOffer}
+      />
+      <ReplaceDialog
+        path={attachments.pendingReplace?.path}
+        busy={attachments.busy}
+        onConfirm={attachments.confirmReplace}
+        onDismiss={attachments.dismissReplace}
+      />
       <PageHeader
         title={title}
-        className="absolute inset-x-0 top-0 z-10 border-b bg-background/70 backdrop-blur-sm"
+        className="absolute inset-x-0 top-0 z-10 border-b bg-glass"
       />
     </div>
   )

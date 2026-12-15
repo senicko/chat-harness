@@ -58,7 +58,7 @@ export function PromptInput({
         }
       }}
       className={cn(
-        "flex items-end gap-2 rounded-2xl border bg-background p-1.5 pl-4 shadow-sm transition-[color,box-shadow] focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/10",
+        "flex items-end gap-2 rounded-lg border bg-background p-1.5 pl-4 shadow-sm transition-[color,box-shadow] focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/10",
         className
       )}
     >
@@ -80,7 +80,7 @@ export function PromptInput({
           size="icon"
           aria-label="Stop generating"
           title="Stop generating"
-          className="rounded-full bg-secondary text-foreground hover:bg-muted dark:bg-primary dark:text-background dark:hover:bg-primary/80"
+          className="bg-secondary text-foreground hover:bg-muted dark:bg-primary dark:text-background dark:hover:bg-primary/80"
           disabled={disabled}
           onClick={() => {
             onStop()
@@ -96,7 +96,7 @@ export function PromptInput({
           type="submit"
           size="icon"
           aria-label="Send"
-          className="mb-px rounded-full disabled:bg-transparent disabled:text-muted-foreground"
+          className="mb-px disabled:bg-transparent disabled:text-muted-foreground"
           disabled={!canSubmit}
         >
           <ArrowUpIcon />

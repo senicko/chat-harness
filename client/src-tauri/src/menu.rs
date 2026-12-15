@@ -9,6 +9,9 @@ const SETTINGS: &str = "open-settings";
 const NEW_CHAT: &str = "new-chat";
 const NEW_WINDOW: &str = "new-window";
 
+/// The shared New Chat menu item.
+pub struct NewChatItem(MenuItem<Wry>);
+
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let new_chat = MenuItemBuilder::with_id(NEW_CHAT, "New Chat")
         .accelerator("CmdOrCtrl+N")
@@ -56,7 +59,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .bring_all_to_front()
         .build()?;
 
-    app.manage(new_chat);
+    app.manage(NewChatItem(new_chat));
 
     MenuBuilder::new(app)
         .items(&[&application, &file, &edit, &view, &window])
@@ -67,11 +70,12 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 #[tauri::command]
 pub fn set_new_chat_enabled(
     window: WebviewWindow,
-    item: State<'_, MenuItem<Wry>>,
+    item: State<'_, NewChatItem>,
     enabled: bool,
 ) -> Result<(), String> {
     if window.is_focused().map_err(|error| error.to_string())? {
-        item.set_enabled(enabled)
+        item.0
+            .set_enabled(enabled)
             .map_err(|error| error.to_string())?;
     }
 
@@ -114,7 +118,9 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
         index += 1;
     }
 
-    WebviewWindowBuilder::from_config(app, &config)?.build()?;
+    let window = WebviewWindowBuilder::from_config(app, &config)?.build()?;
+
+    crate::corners::apply(&window)?;
 
     Ok(())
 }

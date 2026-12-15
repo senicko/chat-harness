@@ -1,12 +1,11 @@
 mod completion;
-mod event_stream;
 mod llm_provider;
 
-use self::llm_provider::ChatCompletions;
+pub(super) use self::llm_provider::ChatCompletions;
 
 use crate::domain::{
-    inference::{Provider, RemoteModels, Selection},
-    llm::LlmProvider,
+    inference::llm::LlmProvider,
+    inference::{RemoteModels, Selection},
 };
 use std::sync::Arc;
 
@@ -23,7 +22,6 @@ impl RemoteModels for ChatCompletionsClient {
             selection.endpoint.parse()?,
             selection.model.clone(),
             key,
-            selection.provider == Provider::Dmr,
         )))
     }
 }

@@ -15,11 +15,9 @@ import {
 } from "@/components/section"
 import { Button } from "@/components/ui/button"
 import { FieldError } from "@/components/ui/field"
-import {
-  hideModel,
-  sourceLabel,
-  type Selection,
-} from "@/features/chats/inference"
+import { invalidateChanged } from "@/features/chats/changes"
+import { hideModel, type Selection } from "@/features/inference/api"
+import { sourceLabel } from "@/features/inference/models"
 
 import { EndpointDialog } from "./endpoint-dialog"
 
@@ -31,7 +29,7 @@ export function InferenceServers({ servers }: { servers: Selection[] }) {
 
   const hide = useMutation({
     mutationFn: hideModel,
-    onSettled: () => client.invalidateQueries({ queryKey: ["chats"] }),
+    onSettled: () => invalidateChanged(client, "hideModel"),
   })
 
   return (
@@ -40,7 +38,7 @@ export function InferenceServers({ servers }: { servers: Selection[] }) {
         <SectionHeader>
           <SectionTitle>Inference servers</SectionTitle>
           <SectionDescription>
-            Chat Completions endpoints such as Docker Model Runner.
+            Chat Completions endpoints such as a hosted API.
           </SectionDescription>
         </SectionHeader>
         <SectionContent>

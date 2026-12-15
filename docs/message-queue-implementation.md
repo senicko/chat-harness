@@ -19,7 +19,7 @@ If A finished naturally, its completed text also goes into B. If Q3 arrived befo
 
 ## Storage boundary
 
-The [domain port](../engine/src/domain/chat.rs) exposes three operations. The [SQLite adapter](../engine/src/infrastructure/persistence/sqlite/messages.rs) uses a single connection. Each operation runs inside one transaction.
+The [domain port](../engine/src/domain/chat/mod.rs) exposes three operations. The [SQLite adapter](../engine/src/infrastructure/persistence/sqlite/messages.rs) uses a single connection. Each operation runs inside one transaction.
 
 | Operation | Decision |
 | --- | --- |
@@ -31,9 +31,9 @@ The [schema](../migrations/0001_desktop.sql) gives each message an integer prima
 
 ## Cancellation and handoff
 
-[ChatService](../engine/src/application/chat_service.rs) delegates generation to [GenerationCoordinator](../engine/src/application/generation_coordinator.rs). The coordinator registers a signal before a candidate reply becomes visible. A reservation releases unused registrations. The signal is keyed by both chat and reply ID.
+[ChatService](../engine/src/application/chat/mod.rs) delegates generation to [GenerationCoordinator](../engine/src/application/chat/generation_coordinator.rs). The coordinator registers a signal before a candidate reply becomes visible. A reservation releases unused registrations. The signal is keyed by both chat and reply ID.
 
-[TurnRunner](../engine/src/application/turn_runner.rs) races stop notifications against provider startup, stream reads and the current tool future. [ReplyWriter](../engine/src/application/reply_writer.rs) retains partial parts. The coordinator closes pending tool activities, stores the result, initializes any successor stream, then publishes the previous terminal event.
+[TurnRunner](../engine/src/application/chat/turn_runner.rs) races stop notifications against provider startup, stream reads and the current tool future. [ReplyWriter](../engine/src/application/chat/reply_writer.rs) retains partial parts. The coordinator closes pending tool activities, stores the result, initializes any successor stream, then publishes the previous terminal event.
 
 | Outcome | Stored status | Terminal event | Start waiting batch |
 | --- | --- | --- | --- |

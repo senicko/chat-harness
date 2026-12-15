@@ -43,8 +43,8 @@ A **turn** starts with a user message and ends with one visible assistant reply.
 | Boundary | Responsibility |
 | --- | --- |
 | [IPC](../engine/src/transport/ipc/commands.rs) | Accept a prompt and subscribe to the reply. |
-| [ChatService](../engine/src/application/chat_service.rs) and [coordinator](../engine/src/application/generation_coordinator.rs) | Admit a prompt and schedule generation with the completed history. |
-| [TurnRunner](../engine/src/application/turn_runner.rs) | Bound the model rounds, validate calls and keep intermediate tool exchanges private. |
+| [ChatService](../engine/src/application/chat/mod.rs) and [coordinator](../engine/src/application/chat/generation_coordinator.rs) | Admit a prompt and schedule generation with the completed history. |
+| [TurnRunner](../engine/src/application/chat/turn_runner.rs) | Bound the model rounds, validate calls and keep intermediate tool exchanges private. |
 | [Chat Completions](../engine/src/infrastructure/inference/chat_completions/) | Encode continuation messages, assemble streamed calls and validate the finish reason. |
 | [SQLite](../engine/src/infrastructure/persistence/sqlite/messages.rs) | Store ordered parts and final status. A [unique index](../migrations/0001_desktop.sql) allows one generating reply per chat. |
 | [Replay log](../engine/src/infrastructure/events/memory.rs) and [React subscription](../client/src/routes/_app/chats/$chatId/-hooks/use-reply-stream.ts) | Replay activity and text without executing tools again. |

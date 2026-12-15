@@ -7,7 +7,7 @@ import "@/index.css"
 import { applyTheme, storedTheme } from "@/features/appearance/theme"
 import { queryClient, router } from "@/router"
 
-void applyTheme(storedTheme())
+applyTheme(storedTheme()).catch((error: unknown) => console.error(error))
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -1,8 +1,20 @@
 import { useQuery } from "@tanstack/react-query"
 import { Link, useMatchRoute, useParams } from "@tanstack/react-router"
-import { CircleAlertIcon, SquarePenIcon, SettingsIcon } from "lucide-react"
+import {
+  ArchiveIcon,
+  CircleAlertIcon,
+  EllipsisIcon,
+  SquarePenIcon,
+  SettingsIcon,
+} from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import {
   Sidebar,
   SidebarContent,
@@ -12,6 +24,7 @@ import {
   SidebarHeader,
   SidebarFooter,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -22,6 +35,7 @@ import type { Chat } from "@/features/chats/api"
 import { chatsQueryOptions } from "@/features/chats/queries"
 import { cn } from "@/lib/utils"
 
+import { useArchiveChat } from "../-hooks/use-archive-chat"
 import { useIsSending } from "../-hooks/use-is-sending"
 
 export function AppSidebar() {
@@ -143,6 +157,8 @@ interface ChatItemProps {
 }
 
 function ChatItem({ chat, active, disabled, onNavigate }: ChatItemProps) {
+  const archive = useArchiveChat()
+
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
@@ -150,7 +166,10 @@ function ChatItem({ chat, active, disabled, onNavigate }: ChatItemProps) {
         aria-disabled={disabled}
         tabIndex={disabled ? -1 : undefined}
         className={cn(
-          "hover:bg-sidebar-accent/50 dark:hover:bg-background/50 data-active:hover:bg-sidebar-accent dark:data-active:bg-background dark:data-active:hover:bg-background",
+          "group-focus-within/menu-item:pr-8 group-hover/menu-item:pr-8",
+          "group-hover/menu-item:bg-sidebar-accent/50 group-hover/menu-item:text-sidebar-accent-foreground group-has-data-popup-open/menu-item:bg-sidebar-accent/50 hover:bg-sidebar-accent/50",
+          "dark:group-hover/menu-item:bg-background/50 dark:group-has-data-popup-open/menu-item:bg-background/50 dark:hover:bg-background/50",
+          "data-active:group-hover/menu-item:bg-sidebar-accent data-active:hover:bg-sidebar-accent dark:data-active:bg-background dark:data-active:group-hover/menu-item:bg-background dark:data-active:hover:bg-background",
           chat.generating && "pr-8"
         )}
         render={
@@ -165,9 +184,34 @@ function ChatItem({ chat, active, disabled, onNavigate }: ChatItemProps) {
         {chat.generating && <span className="sr-only">(generating)</span>}
       </SidebarMenuButton>
       {chat.generating && (
-        <SidebarMenuBadge>
+        <SidebarMenuBadge className="group-focus-within/menu-item:opacity-0 group-hover/menu-item:opacity-0">
           <GeneratingDot />
         </SidebarMenuBadge>
+      )}
+      {!disabled && (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <SidebarMenuAction
+                showOnHover
+                aria-label={`More actions for ${chat.title}`}
+                title="More"
+                className="data-popup-open:opacity-100"
+              />
+            }
+          >
+            <EllipsisIcon />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="bottom" align="start" className="w-auto">
+            <DropdownMenuItem
+              disabled={archive.isPending}
+              onClick={() => archive.mutate(chat.id)}
+            >
+              <ArchiveIcon />
+              Archive
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
     </SidebarMenuItem>
   )

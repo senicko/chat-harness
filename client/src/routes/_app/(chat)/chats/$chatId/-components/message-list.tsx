@@ -18,12 +18,15 @@ interface MessageListProps {
     disabled: boolean
     sendNow: () => void
   }
+  /** Receives links in replies that are not web addresses, such as citations. */
+  onAppLink?: (url: string) => void
 }
 
 export function MessageList({
   messages,
   pendingPrompt,
   queue,
+  onAppLink,
 }: MessageListProps) {
   const generating = messages.some((message) => message.status === "generating")
 
@@ -39,7 +42,7 @@ export function MessageList({
           {message.role === "user" ? (
             <UserMessage content={message.content} />
           ) : (
-            <AssistantMessage message={message} />
+            <AssistantMessage message={message} onAppLink={onAppLink} />
           )}
           {queue?.id === message.id && (
             <div className="mt-1 flex items-center justify-end gap-1 text-xs text-muted-foreground">
@@ -76,14 +79,20 @@ export function MessageList({
 
 function UserMessage({ content }: { content: string }) {
   return (
-    <div className="ml-auto w-fit max-w-[85%] rounded-3xl bg-muted px-4 py-2.5 text-[15px]/[22px] wrap-break-word whitespace-pre-wrap">
+    <div className="ml-auto w-fit max-w-[85%] rounded-lg bg-muted px-4 py-2.5 text-[15px]/[22px] wrap-break-word whitespace-pre-wrap">
       {content}
     </div>
   )
 }
 
 /** Renders each reasoning segment, tool result and answer in generation order. */
-function AssistantMessage({ message }: { message: Message }) {
+function AssistantMessage({
+  message,
+  onAppLink,
+}: {
+  message: Message
+  onAppLink?: (url: string) => void
+}) {
   const generating = message.status === "generating"
 
   const parts = visibleParts(message)
@@ -106,11 +115,19 @@ function AssistantMessage({ message }: { message: Message }) {
           }
 
           case "tool": {
-            return <ToolActivityRow key={index} {...part} />
+            return (
+              <ToolActivityRow key={index} {...part} onAppLink={onAppLink} />
+            )
           }
 
           case "text": {
-            return <Markdown key={index} markdown={part.text} />
+            return (
+              <Markdown
+                key={index}
+                markdown={part.text}
+                onAppLink={onAppLink}
+              />
+            )
           }
         }
       })}

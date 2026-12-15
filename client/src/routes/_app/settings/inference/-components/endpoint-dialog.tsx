@@ -7,7 +7,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import type { Selection } from "@/features/chats/inference"
+import type { Selection } from "@/features/inference/api"
+import { inferenceKeys } from "@/features/inference/queries"
 
 import { EndpointForm } from "./endpoint-form"
 
@@ -23,7 +24,7 @@ export function EndpointDialog({
   editing,
   onOpenChange,
 }: EndpointDialogProps) {
-  const saving = useIsMutating({ mutationKey: ["save-endpoint"] }) > 0
+  const saving = useIsMutating({ mutationKey: inferenceKeys.saveEndpoint }) > 0
 
   return (
     <Dialog
@@ -36,7 +37,7 @@ export function EndpointDialog({
     >
       <DialogContent
         showCloseButton={!saving}
-        className="max-h-[calc(100svh-2rem)] max-w-[29rem] gap-5 overflow-y-auto rounded-2xl p-6 sm:max-w-[29rem] [&_[data-slot=dialog-close]]:top-6 [&_[data-slot=dialog-close]]:right-5"
+        className="max-h-[calc(100svh-2rem)] max-w-[29rem] gap-5 overflow-y-auto p-6 sm:max-w-[29rem] [&_[data-slot=dialog-close]]:top-6 [&_[data-slot=dialog-close]]:right-5"
       >
         <DialogHeader>
           <DialogTitle className="text-lg">

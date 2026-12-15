@@ -1,16 +1,16 @@
 use anyhow::{Context, ensure};
 use async_trait::async_trait;
-use sqlx::{SqliteConnection, types::Json};
+use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 use super::{
     SqliteStore,
-    message_row::{MessageRow, final_fields},
+    message_row::{MessageRow, role_name, status_name, stored_parts},
 };
 use crate::domain::{
     chat::{
-        ChatId, Message, MessageId, MessagePart, MessageRepository, QueueAction, ReplyOutcome,
-        SendNow, Submission,
+        ChatId, Message, MessageId, MessagePart, MessageRepository, MessageStatus, QueueAction,
+        ReplyOutcome, ReplyText, Role, SendNow, Submission,
     },
     inference::SelectionConflict,
 };
@@ -68,14 +68,17 @@ impl MessageRepository for SqliteStore {
         }
 
         check_revision(&mut tx, chat_id, revision).await?;
+
         let row = sqlx::query_as::<_, MessageRow>(
             "INSERT INTO messages (id, chat_id, client_request_id, role, content, status)
-             VALUES (?, ?, ?, 'user', ?, 'queued') RETURNING *",
+             VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
         )
         .bind(prompt.id)
         .bind(chat_id)
         .bind(prompt.client_request_id)
+        .bind(role_name(Role::User))
         .bind(prompt.content.as_str())
+        .bind(status_name(MessageStatus::Queued))
         .fetch_one(&mut *tx)
         .await?;
 
@@ -90,6 +93,7 @@ impl MessageRepository for SqliteStore {
         };
 
         tx.commit().await?;
+
         Ok(result)
     }
 
@@ -104,11 +108,13 @@ impl MessageRepository for SqliteStore {
         let mut tx = self.pool.begin().await?;
 
         check_revision(&mut tx, chat_id, revision).await?;
+
         let waiting: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE chat_id = ? AND id = ? AND status = 'queued')"
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE chat_id = ? AND id = ? AND status = ?)",
         )
         .bind(chat_id)
         .bind(queued_id)
+        .bind(status_name(MessageStatus::Queued))
         .fetch_one(&mut *tx)
         .await?;
 
@@ -125,6 +131,7 @@ impl MessageRepository for SqliteStore {
         };
 
         tx.commit().await?;
+
         Ok(decision)
     }
 
@@ -138,16 +145,17 @@ impl MessageRepository for SqliteStore {
     ) -> anyhow::Result<Option<Message>> {
         let mut tx = self.pool.begin().await?;
 
-        let (status, content, reasoning) = final_fields(parts, outcome);
+        let text = ReplyText::from_parts(parts);
         let result = sqlx::query(
             "UPDATE messages SET content = ?, reasoning = ?, parts = ?, status = ?
-             WHERE id = ? AND status = 'generating' AND chat_id = ?",
+             WHERE id = ? AND status = ? AND chat_id = ?",
         )
-        .bind(content)
-        .bind(reasoning)
-        .bind(Json(parts))
-        .bind(status)
+        .bind(text.content)
+        .bind(text.reasoning)
+        .bind(stored_parts(parts))
+        .bind(status_name(outcome.status()))
         .bind(id)
+        .bind(status_name(MessageStatus::Generating))
         .bind(chat_id)
         .execute(&mut *tx)
         .await
@@ -166,16 +174,17 @@ impl MessageRepository for SqliteStore {
         };
 
         tx.commit().await?;
+
         Ok(next)
     }
 
     async fn fail_all_generating(&self) -> anyhow::Result<Vec<MessageId>> {
-        sqlx::query_scalar(
-            "UPDATE messages SET status = 'failed' WHERE status = 'generating' RETURNING id",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("failed to fail generating messages")
+        sqlx::query_scalar("UPDATE messages SET status = ? WHERE status = ? RETURNING id")
+            .bind(status_name(MessageStatus::Failed))
+            .bind(status_name(MessageStatus::Generating))
+            .fetch_all(&self.pool)
+            .await
+            .context("failed to fail generating messages")
     }
 }
 
@@ -190,6 +199,7 @@ async fn check_revision(
         .await?;
 
     ensure!(revision == current, SelectionConflict);
+
     Ok(())
 }
 
@@ -198,8 +208,9 @@ async fn active_reply(
     chat_id: ChatId,
 ) -> anyhow::Result<Option<MessageId>> {
     Ok(
-        sqlx::query_scalar("SELECT id FROM messages WHERE chat_id = ? AND status = 'generating'")
+        sqlx::query_scalar("SELECT id FROM messages WHERE chat_id = ? AND status = ?")
             .bind(chat_id)
+            .bind(status_name(MessageStatus::Generating))
             .fetch_optional(db)
             .await?,
     )
@@ -210,12 +221,12 @@ async fn start_waiting(
     chat_id: ChatId,
     candidate: MessageId,
 ) -> anyhow::Result<Option<Message>> {
-    let claimed = sqlx::query(
-        "UPDATE messages SET status = 'completed' WHERE chat_id = ? AND status = 'queued'",
-    )
-    .bind(chat_id)
-    .execute(&mut *db)
-    .await?;
+    let claimed = sqlx::query("UPDATE messages SET status = ? WHERE chat_id = ? AND status = ?")
+        .bind(status_name(MessageStatus::Completed))
+        .bind(chat_id)
+        .bind(status_name(MessageStatus::Queued))
+        .execute(&mut *db)
+        .await?;
 
     if claimed.rows_affected() == 0 {
         return Ok(None);
@@ -223,10 +234,12 @@ async fn start_waiting(
 
     let row = sqlx::query_as::<_, MessageRow>(
         "INSERT INTO messages (id, chat_id, role, content, status)
-         VALUES (?, ?, 'assistant', '', 'generating') RETURNING *",
+         VALUES (?, ?, ?, '', ?) RETURNING *",
     )
     .bind(candidate)
     .bind(chat_id)
+    .bind(role_name(Role::Assistant))
+    .bind(status_name(MessageStatus::Generating))
     .fetch_one(db)
     .await?;
 

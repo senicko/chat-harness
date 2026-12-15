@@ -7,7 +7,7 @@ import {
   type MessageId,
   type MessagePart,
 } from "@/features/chats/api"
-import { chatKeys } from "@/features/chats/queries"
+import { invalidateChat } from "@/features/chats/queries"
 
 import {
   appendPart,
@@ -17,12 +17,13 @@ import {
 
 /**
  * Reconstructs the ordered timeline from live or replayed events.
+ * Undefined until the first event of the reply arrives.
  * Refreshes saved history on completion, failure or permanent disconnection.
  */
 export function useReplyStream(
   chatId: ChatId,
   replyId: MessageId | undefined
-): StreamedReply {
+): StreamedReply | undefined {
   const queryClient = useQueryClient()
   const [streamed, setStreamed] = useState<
     StreamedReply & { replyId: MessageId }
@@ -37,13 +38,6 @@ export function useReplyStream(
     let retry: ReturnType<typeof setTimeout> | undefined
 
     let attempts = 0
-
-    const refresh = () => {
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: chatKeys.messages(chatId) }),
-        queryClient.invalidateQueries({ queryKey: chatKeys.list }),
-      ])
-    }
 
     const connect = () => {
       let reply = emptyReply
@@ -74,7 +68,7 @@ export function useReplyStream(
           default:
             unsubscribe?.()
 
-            void refresh()
+            void invalidateChat(queryClient, chatId)
 
             if (message.event === "disconnected" && attempts < 4) {
               retry = setTimeout(connect, 250 * 2 ** attempts)
@@ -98,5 +92,5 @@ export function useReplyStream(
         content: streamed.content,
         reasoning: streamed.reasoning,
       }
-    : emptyReply
+    : undefined
 }

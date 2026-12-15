@@ -13,43 +13,52 @@ import {
   AlertDialogAction,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import {
-  Select,
-  SelectTrigger,
-  SelectValue,
-  SelectContent,
-} from "@/components/ui/select"
-import { modelLabel, type Selection } from "@/features/chats/inference"
+import { Select, SelectTrigger, SelectValue } from "@/components/ui/select"
+import type { Selection } from "@/features/inference/api"
+import { ModelSelectContent } from "@/features/inference/model-select-content"
+import { modelLabel, sourceLabel } from "@/features/inference/models"
 
-import { ModelOptions } from "./model-options"
-import type { useInference } from "../-hooks/use-inference"
+interface ModelChange {
+  item: Selection
+  /** Revision of the model being replaced. */
+  expected: string
+}
 
-interface Props {
-  inference: ReturnType<typeof useInference>
+export interface InferencePickerProps {
+  /** The picked model, undefined when it can no longer be picked. */
+  selection?: Selection
+  /** The saved model. Nothing renders until it is known. */
+  current?: Selection
+  /** Models offered in the picker. */
+  models: Selection[]
+  onChange: (change: ModelChange) => void
+  changing: boolean
   disabled: boolean
+  /** Asks before an existing chat switches to another server. */
   existing?: boolean
+  /** Paused messages of the chat, mentioned when switching servers. */
   queued?: number
 }
 
+/** Model picker under the composer, or a link to set up models when none are available. */
 export function InferencePicker({
-  inference,
+  selection,
+  current,
+  models,
+  onChange,
+  changing,
   disabled,
   existing,
   queued,
-}: Props) {
-  const { selection, current, ready, change } = inference
-
-  const [confirm, setConfirm] = useState<{
-    item: Selection
-    expected: string
-  }>()
+}: InferencePickerProps) {
+  const [confirm, setConfirm] = useState<ModelChange>()
 
   if (!current) {
     return null
   }
 
   function select(id: string | null) {
-    const item = ready.find((entry) => entry.revision === id)
+    const item = models.find((entry) => entry.revision === id)
     if (!item || !current || item.revision === selection?.revision) {
       return
     }
@@ -59,13 +68,13 @@ export function InferencePicker({
     if (existing && item.endpoint && item.endpoint !== current.endpoint) {
       setConfirm(request)
     } else {
-      change.mutate(request)
+      onChange(request)
     }
   }
 
   return (
-    <div className="flex min-h-7 justify-end px-1">
-      {ready.length === 0 ? (
+    <div className="flex min-h-7 justify-end">
+      {models.length === 0 ? (
         <Button
           size="sm"
           variant="ghost"
@@ -80,7 +89,7 @@ export function InferencePicker({
         <Select
           value={selection?.revision ?? null}
           onValueChange={select}
-          disabled={disabled || change.isPending}
+          disabled={disabled || changing}
         >
           <SelectTrigger
             aria-label="Model"
@@ -94,14 +103,7 @@ export function InferencePicker({
               </span>
             </SelectValue>
           </SelectTrigger>
-          <SelectContent
-            align="end"
-            side="top"
-            alignItemWithTrigger={false}
-            className="w-max max-w-[min(22rem,85vw)] min-w-48"
-          >
-            <ModelOptions models={ready} />
-          </SelectContent>
+          <ModelSelectContent models={models} side="top" />
         </Select>
       )}
       <AlertDialog
@@ -120,7 +122,7 @@ export function InferencePicker({
             <AlertDialogDescription>
               Your next message will send this chat’s completed history
               {queued ? " and paused messages" : ""} to{" "}
-              {confirm && new URL(confirm.item.endpoint).host}.
+              {confirm && sourceLabel(confirm.item)}.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -128,7 +130,7 @@ export function InferencePicker({
             <AlertDialogAction
               onClick={() => {
                 if (confirm) {
-                  change.mutate(confirm)
+                  onChange(confirm)
 
                   setConfirm(undefined)
                 }

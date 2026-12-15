@@ -12,6 +12,7 @@
     "lint": "pnpm --recursive run lint",
     "typecheck": "pnpm --recursive run typecheck",
     "format": "pnpm --recursive run format",
+    "licenses:generate": "pnpm --filter client licenses:generate",
     "dev:desktop": "pnpm --filter client tauri dev",
     "build:desktop": "pnpm --filter client tauri build"
   }

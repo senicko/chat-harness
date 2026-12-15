@@ -1,0 +1,190 @@
+import { execFileSync } from "node:child_process"
+import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+
+const root = resolve(import.meta.dirname, "../..")
+const output = resolve(root, "LICENSE.txt")
+const manifests = [
+  resolve(root, "engine/Cargo.toml"),
+  resolve(root, "client/src-tauri/Cargo.toml"),
+]
+const targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+const licenseFile = /^(licen[cs]e|copying|notice|unlicense)([-._].*)?$/i
+
+/** Lists the crates linked into the given Rust package for one target, excluding workspace and path crates. */
+function crates(manifest, target) {
+  const metadata = JSON.parse(
+    execFileSync(
+      "cargo",
+      [
+        "metadata",
+        "--format-version",
+        "1",
+        "--locked",
+        "--filter-platform",
+        target,
+        "--manifest-path",
+        manifest,
+      ],
+      { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }
+    )
+  )
+  const packages = new Map(metadata.packages.map((item) => [item.id, item]))
+  const nodes = new Map(metadata.resolve.nodes.map((node) => [node.id, node]))
+  const linked = new Set()
+  const pending = [metadata.resolve.root]
+
+  while (pending.length > 0) {
+    const id = pending.pop()
+
+    if (linked.has(id)) {
+      continue
+    }
+
+    linked.add(id)
+
+    for (const dep of nodes.get(id).deps) {
+      if (dep.dep_kinds.some((kind) => kind.kind === null)) {
+        pending.push(dep.pkg)
+      }
+    }
+  }
+
+  return [...linked]
+    .map((id) => packages.get(id))
+    .filter((item) => item.source !== null)
+    .map((item) => ({
+      name: item.name,
+      version: item.version,
+      license: item.license ?? "see license files",
+      url: item.repository ?? item.homepage ?? "",
+      directory: dirname(item.manifest_path),
+    }))
+}
+
+/** Lists the production npm packages of the client, excluding workspace packages. */
+function npmPackages() {
+  const groups = JSON.parse(
+    execFileSync("pnpm", ["licenses", "list", "--prod", "--json"], {
+      cwd: resolve(root, "client"),
+      encoding: "utf8",
+      maxBuffer: 256 * 1024 * 1024,
+    })
+  )
+
+  return Object.values(groups)
+    .flat()
+    .flatMap((item) =>
+      item.versions.map((version, index) => ({
+        name: item.name,
+        version,
+        license: item.license,
+        url: item.homepage ?? "",
+        directory: item.paths[index],
+      }))
+    )
+    .filter((item) => item.directory.includes("node_modules"))
+}
+
+/** Reads the license and notice files at the top of a package directory. */
+function licenseTexts(directory) {
+  return readdirSync(directory)
+    .filter((file) => licenseFile.test(file))
+    .map((file) => join(directory, file))
+    .filter((path) => statSync(path).isFile())
+    .sort()
+    .map((path) => readFileSync(path, "utf8").replace(/\r\n/g, "\n").trim())
+}
+
+/** Removes duplicate packages and sorts them by name and version. */
+function unique(packages) {
+  const byKey = new Map(
+    packages.map((item) => [`${item.name}@${item.version}`, item])
+  )
+
+  return [...byKey.values()].sort(
+    (a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)
+  )
+}
+
+/** Renders one section listing packages and the license texts they ship, each text printed once. */
+function section(title, packages) {
+  const texts = new Map()
+  const withoutFiles = []
+
+  for (const item of packages) {
+    const found = licenseTexts(item.directory)
+
+    if (found.length === 0) {
+      withoutFiles.push(item)
+
+      continue
+    }
+
+    for (const text of found) {
+      const users = texts.get(text) ?? []
+
+      users.push(item)
+      texts.set(text, users)
+    }
+  }
+
+  const rule = "=".repeat(80)
+  const lines = [rule, title, rule, ""]
+
+  for (const item of packages) {
+    lines.push(
+      `${item.name} ${item.version} (${item.license}) ${item.url}`.trim()
+    )
+  }
+
+  for (const [text, users] of texts) {
+    lines.push("", "-".repeat(80))
+    lines.push(
+      `Used by: ${users.map((item) => `${item.name} ${item.version}`).join(", ")}`
+    )
+    lines.push("-".repeat(80), "", text)
+  }
+
+  if (withoutFiles.length > 0) {
+    lines.push("", "-".repeat(80))
+    lines.push(
+      "Packages that ship no license file, under their declared license:"
+    )
+    lines.push("-".repeat(80), "")
+
+    for (const item of withoutFiles) {
+      lines.push(
+        `${item.name} ${item.version}: ${item.license} ${item.url}`.trim()
+      )
+    }
+  }
+
+  return lines.join("\n")
+}
+
+const rust = unique(
+  manifests.flatMap((manifest) =>
+    targets.flatMap((target) => crates(manifest, target))
+  )
+)
+const npm = unique(npmPackages())
+const header = [
+  "Third party licenses",
+  "",
+  "This application includes the third party software listed below, distributed under the licenses that follow.",
+  "The bundled llama.cpp, BoringSSL and sqlite-vector binaries ship with their own license files.",
+  "Generated by client/scripts/licenses.mjs. Run pnpm licenses:generate after changing dependencies.",
+  "",
+].join("\n")
+
+writeFileSync(
+  output,
+  [
+    header,
+    section("Rust crates", rust),
+    "",
+    section("npm packages", npm),
+    "",
+  ].join("\n")
+)
