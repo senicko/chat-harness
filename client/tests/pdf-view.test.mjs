@@ -6,6 +6,7 @@ import {
   MAX_ZOOM,
   MIN_ZOOM,
   pageRows,
+  positionAt,
   zoomIn,
   zoomOut,
 } from "../src/routes/_app/(chat)/chats/$chatId/-utils/pdf-view.ts"
@@ -41,4 +42,28 @@ test("the active outline entry is the last one starting at or before the page", 
   assert.equal(activeOutlineItem(outline, 3)?.title, "Chapter 1")
   assert.equal(activeOutlineItem(outline, 8)?.title, "Section 1.1")
   assert.equal(activeOutlineItem(outline, 9)?.title, "Chapter 2")
+})
+
+test("a leading entry without a page is active before the first chapter", () => {
+  const outline = [
+    { title: "Cover", items: [] },
+    { title: "Chapter 1", pageNumber: 3, items: [] },
+  ]
+
+  assert.equal(activeOutlineItem(outline, 1)?.title, "Cover")
+  assert.equal(activeOutlineItem(outline, 3)?.title, "Chapter 1")
+})
+
+test("the reading position is the row at a height and how far down it is", () => {
+  const rows = [
+    { top: 16, height: 100 },
+    { top: 132, height: 100 },
+    { top: 248, height: 100 },
+  ]
+  const row = (index) => rows[index]
+
+  assert.deepEqual(positionAt(3, row, 16, false), { page: 1, offset: 0 })
+  assert.deepEqual(positionAt(3, row, 182, false), { page: 2, offset: 0.5 })
+  assert.deepEqual(positionAt(3, row, 120, false), { page: 2, offset: 0 })
+  assert.deepEqual(positionAt(3, row, 1000, true), { page: 5, offset: 1 })
 })

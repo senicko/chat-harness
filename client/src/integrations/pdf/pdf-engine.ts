@@ -7,6 +7,11 @@ export interface PdfDocument {
   readonly pageCount: number
   /** Loads a page by its 1 based number. */
   page(pageNumber: number): Promise<PdfPage>
+  /**
+   * The text of a page as its text layer lays it out: each run in order,
+   * with a newline where a line ends.
+   */
+  pageText(pageNumber: number): Promise<string>
   /** The table of contents the PDF embeds, empty when it has none. */
   outline(): Promise<PdfOutlineItem[]>
   /** Releases the document. Pages and pending renders stop working. */

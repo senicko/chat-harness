@@ -45,7 +45,7 @@ export function PdfOutlineCard({
         <OutlineList
           items={items}
           depth={0}
-          activePage={activePage}
+          current={currentRows(items, activePage)}
           onSelect={onSelect}
         />
       </div>
@@ -53,25 +53,64 @@ export function PdfOutlineCard({
   )
 }
 
+/** Where an entry on the active page sits in its run of consecutive active rows. */
+interface CurrentRow {
+  afterCurrent: boolean
+  beforeCurrent: boolean
+}
+
+/** The entries on the active page, in reading order, with whether the rows around them are active too. */
+function currentRows(items: PdfOutlineItem[], activePage?: number) {
+  const rows: PdfOutlineItem[] = []
+
+  const visit = (entries: PdfOutlineItem[]) => {
+    for (const entry of entries) {
+      rows.push(entry)
+      visit(entry.items)
+    }
+  }
+
+  visit(items)
+
+  const isCurrent = (row?: PdfOutlineItem) =>
+    row !== undefined &&
+    activePage !== undefined &&
+    row.pageNumber === activePage
+
+  const current = new Map<PdfOutlineItem, CurrentRow>()
+
+  rows.forEach((row, index) => {
+    if (isCurrent(row)) {
+      current.set(row, {
+        afterCurrent: isCurrent(rows[index - 1]),
+        beforeCurrent: isCurrent(rows[index + 1]),
+      })
+    }
+  })
+
+  return current
+}
+
 interface OutlineListProps {
   items: PdfOutlineItem[]
   depth: number
-  activePage?: number
+  current: Map<PdfOutlineItem, CurrentRow>
   onSelect: (pageNumber: number) => void
 }
 
-function OutlineList({ items, depth, activePage, onSelect }: OutlineListProps) {
+function OutlineList({ items, depth, current, onSelect }: OutlineListProps) {
   return (
     <ul className="flex flex-col">
       {items.map((item, index) => {
         const { pageNumber } = item
+        const row = current.get(item)
 
         return (
           <li key={index}>
             <button
               type="button"
               disabled={pageNumber === undefined}
-              aria-current={pageNumber === activePage ? "location" : undefined}
+              aria-current={row ? "location" : undefined}
               onClick={() => {
                 if (pageNumber !== undefined) {
                   onSelect(pageNumber)
@@ -79,8 +118,14 @@ function OutlineList({ items, depth, activePage, onSelect }: OutlineListProps) {
               }}
               style={{ paddingLeft: `${0.5 + depth * 0.875}rem` }}
               className={cn(
-                "flex w-full items-baseline gap-2 rounded-md py-1.5 pr-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 disabled:text-muted-foreground disabled:hover:bg-transparent aria-[current=location]:bg-muted",
-                depth > 0 && "text-[13px]"
+                "mt-0.5 flex w-full items-baseline gap-2 rounded-md py-1.5 pr-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:text-muted-foreground",
+                row
+                  ? "selected"
+                  : "hover:bg-muted disabled:hover:bg-transparent",
+                depth > 0 && "text-[13px]",
+                row?.afterCurrent &&
+                  "relative rounded-t-none before:absolute before:inset-x-0 before:bottom-full before:h-0.5 before:bg-inherit",
+                row?.beforeCurrent && "rounded-b-none"
               )}
             >
               <span className="min-w-0 flex-1">{item.title}</span>
@@ -94,7 +139,7 @@ function OutlineList({ items, depth, activePage, onSelect }: OutlineListProps) {
               <OutlineList
                 items={item.items}
                 depth={depth + 1}
-                activePage={activePage}
+                current={current}
                 onSelect={onSelect}
               />
             )}

@@ -167,6 +167,16 @@ impl Server {
                 chat_id,
                 attachment_id,
             } => empty(attachments.detach(chat_id, attachment_id).await?),
+            Command::SaveReadingPosition {
+                chat_id,
+                attachment_id,
+                page,
+                offset,
+            } => empty(
+                attachments
+                    .save_reading_position(chat_id, attachment_id, page, offset)
+                    .await?,
+            ),
             Command::IndexDocument {
                 chat_id,
                 attachment_id,

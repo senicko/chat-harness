@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 
 import type { PdfDocument, PdfPage } from "@/integrations/pdf"
 import { cn } from "@/lib/utils"
@@ -18,6 +18,8 @@ interface PdfPageViewProps {
   scrollRoot: Element | null
   /** Inverts the page colors in dark mode. */
   inverted: boolean
+  /** Receives the selectable text once it is laid out, and null once it is gone. */
+  onTextLayer?: (pageNumber: number, layer: HTMLElement | null) => void
 }
 
 /** A page that keeps its size at all times and draws its content only near the visible area. */
@@ -28,6 +30,7 @@ export function PdfPageView({
   renderWidth,
   scrollRoot,
   inverted,
+  onTextLayer,
 }: PdfPageViewProps) {
   const [element, setElement] = useState<HTMLDivElement | null>(null)
   const [page, setPage] = useState<PdfPage>()
@@ -80,6 +83,7 @@ export function PdfPageView({
           page={page}
           scale={settledWidth / page.width}
           inverted={inverted}
+          onTextLayer={(layer) => onTextLayer?.(pageNumber, layer)}
         />
       )}
     </div>
@@ -97,12 +101,19 @@ interface PdfPageLayersProps {
   page: PdfPage
   scale: number
   inverted: boolean
+  onTextLayer: (layer: HTMLElement | null) => void
 }
 
 /** Draws a page and its selectable text, keeping the previous drawing until the new one is ready. */
-function PdfPageLayers({ page, scale, inverted }: PdfPageLayersProps) {
+function PdfPageLayers({
+  page,
+  scale,
+  inverted,
+  onTextLayer,
+}: PdfPageLayersProps) {
   const canvasHostRef = useRef<HTMLDivElement>(null)
   const textHostRef = useRef<HTMLDivElement>(null)
+  const textReady = useEffectEvent(onTextLayer)
 
   useEffect(() => {
     const canvasHost = canvasHostRef.current
@@ -132,9 +143,10 @@ function PdfPageLayers({ page, scale, inverted }: PdfPageLayersProps) {
       release(previous)
     }, ignoreAbort)
 
-    page
-      .renderText(text, options)
-      .then(() => textHost.replaceChildren(text), ignoreAbort)
+    page.renderText(text, options).then(() => {
+      textHost.replaceChildren(text)
+      textReady(text)
+    }, ignoreAbort)
 
     return () => {
       controller.abort()
@@ -148,7 +160,10 @@ function PdfPageLayers({ page, scale, inverted }: PdfPageLayersProps) {
   useEffect(() => {
     const canvasHost = canvasHostRef.current
 
-    return () => release(canvasHost?.firstElementChild)
+    return () => {
+      release(canvasHost?.firstElementChild)
+      textReady(null)
+    }
   }, [])
 
   return (

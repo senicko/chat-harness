@@ -11,7 +11,7 @@ use crate::domain::{
     knowledge::indexing::{DocumentIndex, DocumentIndexes},
     knowledge::{
         Attachment, AttachmentId, Document, DocumentFiles, DocumentId, DocumentReader,
-        DocumentRepository, Fingerprint,
+        DocumentRepository, Fingerprint, ReadingPosition,
     },
 };
 
@@ -35,16 +35,21 @@ pub enum AttachmentError {
     #[error("The chosen file has different content than the attached one.")]
     ContentMismatch,
 
+    #[error("A reading position needs a page from 1 and an offset from 0 to 1.")]
+    InvalidReadingPosition,
+
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ListedAttachment {
     pub attachment: Attachment,
     /// Whether the file still exists at its recorded path.
     pub available: bool,
     pub index: DocumentIndex,
+    /// Where the document was last read, in any chat.
+    pub reading_position: Option<ReadingPosition>,
 }
 
 /// Finds an attachment of a chat. Fails with ChatNotFound or AttachmentNotFound.
@@ -94,15 +99,19 @@ impl AttachmentService {
         let attachments = self.documents.list(chat_id).await?;
         let ids: Vec<_> = attachments.iter().map(|a| a.document.id).collect();
         let indexes = self.indexes.indexes(&ids).await?;
+        let positions = self.documents.reading_positions(&ids).await?;
         let mut listed = Vec::new();
 
-        for (attachment, index) in attachments.into_iter().zip(indexes) {
+        for ((attachment, index), reading_position) in
+            attachments.into_iter().zip(indexes).zip(positions)
+        {
             let available = self.files.is_available(&attachment.document.path).await;
 
             listed.push(ListedAttachment {
                 attachment,
                 available,
                 index,
+                reading_position,
             });
         }
 
@@ -175,6 +184,29 @@ impl AttachmentService {
         Ok(())
     }
 
+    /// Records where the document of an attachment was last read. Every chat that attached the
+    /// same document shares the position. Fails with InvalidReadingPosition for a page of 0 or an
+    /// offset outside 0 to 1.
+    pub async fn save_reading_position(
+        &self,
+        chat_id: ChatId,
+        id: AttachmentId,
+        page: u32,
+        offset: f64,
+    ) -> Result<(), AttachmentError> {
+        let position =
+            ReadingPosition::new(page, offset).ok_or(AttachmentError::InvalidReadingPosition)?;
+
+        let attachment =
+            find_attachment(self.chats.as_ref(), self.documents.as_ref(), chat_id, id).await?;
+
+        self.documents
+            .save_reading_position(attachment.document.id, position)
+            .await?;
+
+        Ok(())
+    }
+
     async fn read(&self, path: PathBuf) -> Result<Document, AttachmentError> {
         let name = path
             .file_name()
@@ -215,12 +247,21 @@ impl AttachmentService {
 
     /// Lists an attachment whose file was just found at its path.
     async fn listed(&self, attachment: Attachment) -> Result<ListedAttachment, AttachmentError> {
-        let index = self.indexes.index(attachment.document.id).await?;
+        let id = attachment.document.id;
+        let index = self.indexes.index(id).await?;
+        let reading_position = self
+            .documents
+            .reading_positions(&[id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten();
 
         Ok(ListedAttachment {
             attachment,
             available: true,
             index,
+            reading_position,
         })
     }
 

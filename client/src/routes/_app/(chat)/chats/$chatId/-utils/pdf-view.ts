@@ -52,7 +52,10 @@ export function pageRows(pageCount: number, spread: boolean) {
   return rows
 }
 
-/** The last entry, in reading order, that starts at or before the given page. */
+/**
+ * The last entry, in reading order, that starts at or before the given page.
+ * Before that, a leading entry without a page, such as a cover, when there is one.
+ */
 export function activeOutlineItem(items: PdfOutlineItem[], page: number) {
   let active: PdfOutlineItem | undefined
 
@@ -68,5 +71,40 @@ export function activeOutlineItem(items: PdfOutlineItem[], page: number) {
 
   visit(items)
 
-  return active
+  const [first] = items
+
+  return active ?? (first?.pageNumber === undefined ? first : undefined)
+}
+
+/**
+ * The reading position at a height in the column of page rows: the first page of the row there
+ * and how far down that row it is. Rows are given by index, in order, by their top and height.
+ */
+export function positionAt(
+  rowCount: number,
+  row: (index: number) => { top: number; height: number },
+  y: number,
+  spread: boolean
+) {
+  let low = 0
+  let high = rowCount - 1
+
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    const { top, height } = row(middle)
+
+    if (top + height <= y) {
+      low = middle + 1
+    } else {
+      high = middle
+    }
+  }
+
+  const { top, height } = row(low)
+  const offset = height > 0 ? (y - top) / height : 0
+
+  return {
+    page: spread ? low * 2 + 1 : low + 1,
+    offset: Math.min(1, Math.max(0, offset)),
+  }
 }

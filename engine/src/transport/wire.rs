@@ -426,6 +426,14 @@ pub(super) struct AttachmentDto {
     size: u64,
     available: bool,
     index: IndexDto,
+    /// Where the document was last read, null when it was never opened.
+    reading_position: Option<ReadingPositionDto>,
+}
+
+#[derive(Serialize)]
+pub(super) struct ReadingPositionDto {
+    page: u32,
+    offset: f64,
 }
 
 #[derive(Serialize)]
@@ -484,6 +492,10 @@ impl From<ListedAttachment> for AttachmentDto {
             size: document.size,
             available: listed.available,
             index: listed.index.into(),
+            reading_position: listed.reading_position.map(|position| ReadingPositionDto {
+                page: position.page,
+                offset: position.offset,
+            }),
         }
     }
 }

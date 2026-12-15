@@ -30,6 +30,7 @@ const changedData = new Map<string, QueryKey[]>([
   ["relinkAttachment", [attachmentKeys.all]],
   ["detachAttachment", [attachmentKeys.all]],
   ["indexDocument", [attachmentKeys.all]],
+  ["saveReadingPosition", [attachmentKeys.all]],
 ])
 
 /**

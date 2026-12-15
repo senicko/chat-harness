@@ -33,7 +33,7 @@ export function AttachMenu({ busy, onAttachPdf }: AttachMenuProps) {
       <DropdownMenuContent side="top" className="w-auto">
         <DropdownMenuItem disabled={busy} onClick={onAttachPdf}>
           <BookOpenIcon />
-          Attach PDF
+          Attach document
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

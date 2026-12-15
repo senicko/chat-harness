@@ -66,8 +66,8 @@ export function AttachmentsCard({
       <Button
         variant="outline"
         size="sm"
-        aria-label="Show attached PDFs"
-        title="Show attached PDFs"
+        aria-label="Show attached documents"
+        title="Show attached documents"
         onClick={() => onCollapsedChange(false)}
         className={cn(
           "bg-glass font-normal text-muted-foreground shadow-md hover:text-foreground dark:bg-glass",
@@ -82,26 +82,26 @@ export function AttachmentsCard({
 
   return (
     <section
-      aria-label="Attached PDFs"
+      aria-label="Attached documents"
       className={cn(
         "flex w-72 flex-col gap-1 rounded-xl border bg-glass p-2 text-popover-foreground shadow-lg",
         className
       )}
     >
       <div className="flex items-center justify-between pl-2">
-        <h2 className="text-xs font-medium text-muted-foreground">PDFs</h2>
+        <h2 className="text-xs font-medium text-muted-foreground">Documents</h2>
         <Button
           variant="ghost"
           size="icon-xs"
-          aria-label="Hide attached PDFs"
-          title="Hide attached PDFs"
+          aria-label="Hide attached documents"
+          title="Hide attached documents"
           onClick={() => onCollapsedChange(true)}
         >
           <Minimize2Icon />
         </Button>
       </div>
       {attachments.length > 0 && (
-        <ul className="flex max-h-80 flex-col overflow-y-auto">
+        <ul className="flex max-h-80 flex-col gap-1 overflow-y-auto">
           {attachments.map((attachment) => (
             <AttachmentRow
               key={attachment.id}
@@ -155,8 +155,8 @@ function AttachmentRow({
   return (
     <li
       className={cn(
-        "group flex items-center gap-1 rounded-md pr-1 hover:bg-muted",
-        active && "bg-muted"
+        "group flex items-center gap-1 rounded-md pr-1",
+        active ? "selected" : "hover:bg-muted"
       )}
     >
       {available ? (
@@ -191,7 +191,11 @@ function AttachmentRow({
               </span>
             )}
           </TooltipTrigger>
-          <TooltipContent side="left" className="max-w-80 break-all">
+          <TooltipContent
+            side="left"
+            sideOffset={12}
+            className="max-w-80 break-all"
+          >
             {name}
           </TooltipContent>
         </Tooltip>

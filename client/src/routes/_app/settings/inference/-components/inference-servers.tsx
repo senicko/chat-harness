@@ -36,58 +36,53 @@ export function InferenceServers({ servers }: { servers: Selection[] }) {
     <>
       <Section>
         <SectionHeader>
-          <SectionTitle>Inference servers</SectionTitle>
+          <SectionTitle>External API</SectionTitle>
           <SectionDescription>
             Chat Completions endpoints such as a hosted API.
           </SectionDescription>
         </SectionHeader>
         <SectionContent>
+          {servers.map((item) => (
+            <SectionItem key={item.revision}>
+              <SectionItemText>
+                <SectionItemTitle title={item.model}>
+                  {item.model}
+                </SectionItemTitle>
+                <SectionItemDescription title={item.endpoint}>
+                  {sourceLabel(item)}
+                </SectionItemDescription>
+              </SectionItemText>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={"Edit " + item.model}
+                title="Edit endpoint"
+                onClick={() => setDialog({ open: true, editing: item })}
+              >
+                <PencilIcon />
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={"Hide " + item.model}
+                title="Remove from picker. Existing chats keep their settings."
+                disabled={hide.isPending}
+                onClick={() => hide.mutate(item.revision)}
+              >
+                <XIcon />
+              </Button>
+            </SectionItem>
+          ))}
           <Button
             type="button"
             size="sm"
-            className="self-end"
+            variant="outline"
+            className="self-center rounded-full px-3"
             onClick={() => setDialog({ open: true })}
           >
             <PlusIcon />
             Add
           </Button>
-          {servers.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No servers added yet.
-            </p>
-          ) : (
-            servers.map((item) => (
-              <SectionItem key={item.revision}>
-                <SectionItemText>
-                  <SectionItemTitle title={item.model}>
-                    {item.model}
-                  </SectionItemTitle>
-                  <SectionItemDescription title={item.endpoint}>
-                    {sourceLabel(item)}
-                  </SectionItemDescription>
-                </SectionItemText>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={"Edit " + item.model}
-                  title="Edit endpoint"
-                  onClick={() => setDialog({ open: true, editing: item })}
-                >
-                  <PencilIcon />
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={"Hide " + item.model}
-                  title="Remove from picker. Existing chats keep their settings."
-                  disabled={hide.isPending}
-                  onClick={() => hide.mutate(item.revision)}
-                >
-                  <XIcon />
-                </Button>
-              </SectionItem>
-            ))
-          )}
           <FieldError>{hide.error?.message}</FieldError>
         </SectionContent>
       </Section>

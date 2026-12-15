@@ -57,8 +57,6 @@ import { formatWholePercent, wholePercent } from "@/lib/format-percent"
 import { paginate } from "@/lib/paginate"
 import { cn } from "@/lib/utils"
 
-import { ContextSize } from "./context-size"
-
 const pageSize = 5
 
 const DOWNLOAD_METHODS = {
@@ -103,14 +101,13 @@ export function LocalModels({ models }: { models: LibraryItem[] }) {
   return (
     <Section>
       <SectionHeader>
-        <SectionTitle>On this Mac</SectionTitle>
+        <SectionTitle>Models</SectionTitle>
         <SectionDescription>
           Models download once and run locally with llama.cpp. Switch on the
           ones the model picker should offer.
         </SectionDescription>
       </SectionHeader>
       <SectionContent>
-        <ContextSize />
         <div className="flex gap-2">
           <SearchInput
             aria-label="Search models"
