@@ -19,6 +19,14 @@ export type DocumentIndex = IndexState & {
   searchable: boolean
 }
 
+/** Where a document was last read. */
+export interface ReadingPosition {
+  /** The page at the top of the view, numbered from 1. */
+  page: number
+  /** How far down that page the view starts, from 0 at its top edge to 1 at its bottom edge. */
+  offset: number
+}
+
 export interface Attachment {
   id: AttachmentId
   /** Identifies the content, shared by every chat that attached the same file. */
@@ -32,6 +40,8 @@ export interface Attachment {
   /** Whether the file still exists at its path. */
   available: boolean
   index: DocumentIndex
+  /** Where the document was last read in any chat, null when it was never opened. */
+  readingPosition: ReadingPosition | null
 }
 
 const ACTIVE_STATES = new Set<IndexState["state"]>([
@@ -75,6 +85,19 @@ export const relinkAttachment = (
 
 export const detachAttachment = (chatId: ChatId, attachmentId: AttachmentId) =>
   sidecar.request<object>("detachAttachment", { chatId, attachmentId })
+
+/** Records where the document of an attachment was last read, for every chat that attached it. */
+export const saveReadingPosition = (
+  chatId: ChatId,
+  attachmentId: AttachmentId,
+  { page, offset }: ReadingPosition
+) =>
+  sidecar.request<object>("saveReadingPosition", {
+    chatId,
+    attachmentId,
+    page,
+    offset,
+  })
 
 /** Queues the document for embedding. An index that is running or ready is returned unchanged. */
 export const indexDocument = (chatId: ChatId, attachmentId: AttachmentId) =>

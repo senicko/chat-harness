@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Context;
 use async_trait::async_trait;
@@ -7,7 +10,9 @@ use sqlx::{FromRow, QueryBuilder, SqliteConnection};
 use super::{SqliteStore, push_list};
 use crate::domain::{
     chat::ChatId,
-    knowledge::{Attachment, AttachmentId, Document, DocumentId, DocumentRepository},
+    knowledge::{
+        Attachment, AttachmentId, Document, DocumentId, DocumentRepository, ReadingPosition,
+    },
 };
 
 #[derive(FromRow)]
@@ -19,6 +24,13 @@ struct AttachmentRow {
     path: String,
     name: String,
     title: Option<String>,
+}
+
+#[derive(FromRow)]
+struct ReadingPositionRow {
+    document_id: DocumentId,
+    page: i64,
+    page_offset: f64,
 }
 
 macro_rules! select_attachments {
@@ -262,5 +274,55 @@ impl DocumentRepository for SqliteStore {
         tx.commit().await?;
 
         Ok(true)
+    }
+
+    async fn reading_positions(
+        &self,
+        ids: &[DocumentId],
+    ) -> anyhow::Result<Vec<Option<ReadingPosition>>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut query = QueryBuilder::new(
+            "SELECT document_id, page, page_offset FROM reading_positions WHERE document_id IN ",
+        );
+        push_list(&mut query, ids.iter().copied());
+
+        let rows: Vec<ReadingPositionRow> = query
+            .build_query_as()
+            .fetch_all(&self.pool)
+            .await
+            .context("failed to read reading positions")?;
+        let mut found = HashMap::new();
+
+        for row in rows {
+            let position = ReadingPosition::new(u32::try_from(row.page)?, row.page_offset)
+                .context("stored reading position is out of range")?;
+
+            found.insert(row.document_id, position);
+        }
+
+        Ok(ids.iter().map(|id| found.get(id).copied()).collect())
+    }
+
+    async fn save_reading_position(
+        &self,
+        id: DocumentId,
+        position: ReadingPosition,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO reading_positions (document_id, page, page_offset) VALUES (?, ?, ?)
+             ON CONFLICT (document_id) DO UPDATE SET page = excluded.page,
+                 page_offset = excluded.page_offset",
+        )
+        .bind(id)
+        .bind(i64::from(position.page))
+        .bind(position.offset)
+        .execute(&self.pool)
+        .await
+        .context("failed to save the reading position")?;
+
+        Ok(())
     }
 }

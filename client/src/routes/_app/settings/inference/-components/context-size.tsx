@@ -41,7 +41,7 @@ export function ContextSize() {
       <SectionItem>
         <SectionItemText>
           <SectionItemTitle htmlFor="context-size">
-            Context size
+            Chat context
           </SectionItemTitle>
           <SectionItemDescription>
             How much of the chat and the found passages a local model reads at

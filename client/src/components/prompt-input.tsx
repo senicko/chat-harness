@@ -80,7 +80,7 @@ export function PromptInput({
           size="icon"
           aria-label="Stop generating"
           title="Stop generating"
-          className="bg-secondary text-foreground hover:bg-muted dark:bg-primary dark:text-background dark:hover:bg-primary/80"
+          className="bg-muted text-foreground hover:bg-border dark:bg-primary dark:text-background dark:hover:bg-primary/80"
           disabled={disabled}
           onClick={() => {
             onStop()
@@ -94,6 +94,7 @@ export function PromptInput({
         <Button
           key="send"
           type="submit"
+          variant="primary"
           size="icon"
           aria-label="Send"
           className="mb-px disabled:bg-transparent disabled:text-muted-foreground"

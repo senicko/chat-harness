@@ -7,7 +7,7 @@ use engine::{
     application::knowledge::{AttachmentError, AttachmentService, ListedAttachment},
     domain::{
         chat::{Chat, ChatDeletion, ChatId, ChatRepository},
-        knowledge::{AttachmentId, DocumentRepository},
+        knowledge::{AttachmentId, DocumentRepository, ReadingPosition},
     },
     infrastructure::{
         files::{LocalFiles, PdfReader},
@@ -305,4 +305,85 @@ async fn deleting_a_chat_keeps_documents_other_chats_use() {
         .await
         .unwrap();
     assert_ne!(again.attachment.document.id, own.attachment.document.id);
+}
+
+#[tokio::test]
+async fn a_saved_reading_position_is_listed_in_every_chat_with_the_document() {
+    let dir = Directory::new();
+    let (store, service) = setup().await;
+    let first = create_chat(&store).await;
+    let second = create_chat(&store).await;
+
+    let attachment = service
+        .attach(first, dir.pdf("a.pdf", "same"))
+        .await
+        .unwrap();
+
+    assert_eq!(attachment.reading_position, None);
+
+    service
+        .save_reading_position(first, attachment.attachment.id, 38, 0.25)
+        .await
+        .unwrap();
+    service
+        .save_reading_position(first, attachment.attachment.id, 40, 0.5)
+        .await
+        .unwrap();
+
+    let other = service
+        .attach(second, dir.pdf("b.pdf", "same"))
+        .await
+        .unwrap();
+    let listed = service.list(first).await.unwrap();
+    let position = ReadingPosition::new(40, 0.5);
+
+    assert_eq!(listed[0].reading_position, position);
+    assert_eq!(other.reading_position, position);
+}
+
+#[tokio::test]
+async fn a_reading_position_off_the_page_is_refused() {
+    let dir = Directory::new();
+    let (store, service) = setup().await;
+    let chat = create_chat(&store).await;
+
+    let attachment = service.attach(chat, dir.pdf("a.pdf", "x")).await.unwrap();
+    let id = attachment.attachment.id;
+
+    for (page, offset) in [(0, 0.0), (1, -0.1), (1, 1.5), (1, f64::NAN)] {
+        assert!(matches!(
+            service.save_reading_position(chat, id, page, offset).await,
+            Err(AttachmentError::InvalidReadingPosition)
+        ));
+    }
+
+    assert!(matches!(
+        service
+            .save_reading_position(chat, AttachmentId::now_v7(), 1, 0.0)
+            .await,
+        Err(AttachmentError::AttachmentNotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn the_reading_position_goes_with_its_document() {
+    let dir = Directory::new();
+    let (store, service) = setup().await;
+    let chat = create_chat(&store).await;
+    let path = dir.pdf("a.pdf", "x");
+
+    let attachment = service.attach(chat, path.clone()).await.unwrap();
+
+    service
+        .save_reading_position(chat, attachment.attachment.id, 3, 0.0)
+        .await
+        .unwrap();
+    service
+        .detach(chat, attachment.attachment.id)
+        .await
+        .unwrap();
+
+    let again = service.attach(chat, path).await.unwrap();
+
+    assert_eq!(again.reading_position, None);
 }

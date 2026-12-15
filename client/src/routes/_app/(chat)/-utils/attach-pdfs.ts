@@ -53,7 +53,7 @@ export async function attachPdfs(chatId: ChatId, paths: string[]) {
   if (failures.length > 0) {
     reportAttachFailure(
       chatId,
-      `${failures.length} of ${paths.length} PDFs could not be attached. ${errorMessage(failures[0])}`
+      `${failures.length} of ${paths.length} documents could not be attached. ${errorMessage(failures[0])}`
     )
   }
 

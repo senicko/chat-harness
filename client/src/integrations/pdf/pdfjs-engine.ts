@@ -159,6 +159,19 @@ export const pdfjsEngine: PdfEngine = {
     return {
       pageCount: pdf.numPages,
       page: async (pageNumber) => pdfjsPage(await pdf.getPage(pageNumber)),
+      pageText: async (pageNumber) => {
+        const page = await pdf.getPage(pageNumber)
+        const content = await page.getTextContent({
+          includeMarkedContent: true,
+          disableNormalization: true,
+        })
+
+        return content.items
+          .map((item) =>
+            "str" in item ? item.str + (item.hasEOL ? "\n" : "") : ""
+          )
+          .join("")
+      },
       outline: async () => pdfjsOutline(pdf, (await pdf.getOutline()) ?? []),
       destroy: () => task.destroy(),
     }

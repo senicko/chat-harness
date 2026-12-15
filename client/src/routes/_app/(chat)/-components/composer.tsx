@@ -4,7 +4,6 @@ import { cn } from "@/lib/utils"
 import { AttachMenu } from "./attach-menu"
 import { ComposerError, type ComposerErrorProps } from "./composer-error"
 import { InferencePicker, type InferencePickerProps } from "./inference-picker"
-import { ThinkingPicker } from "./thinking-picker"
 
 /** What the composer reads and does. A new chat and an existing chat each provide one. */
 export interface ComposerController {
@@ -24,7 +23,7 @@ interface ComposerProps {
   controller: ComposerController
 }
 
-/** The prompt field with its attach menu, model and thinking pickers, and errors. */
+/** The prompt field with its attach menu, model and reasoning picker, and errors. */
 export function Composer({ controller }: ComposerProps) {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4">
@@ -44,9 +43,6 @@ export function Composer({ controller }: ComposerProps) {
         <div className="min-w-0 flex-1">
           <InferencePicker {...controller.picker} />
         </div>
-        {controller.picker.current && controller.picker.models.length > 0 && (
-          <ThinkingPicker disabled={controller.picker.disabled} />
-        )}
       </div>
       {controller.errors.map((error) => (
         <ComposerError

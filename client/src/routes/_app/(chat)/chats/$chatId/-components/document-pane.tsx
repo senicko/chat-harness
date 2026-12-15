@@ -1,4 +1,10 @@
-import { useEffect, useEffectEvent, useId, type KeyboardEvent } from "react"
+import {
+  useEffect,
+  useEffectEvent,
+  useId,
+  useState,
+  type KeyboardEvent,
+} from "react"
 import { useQuery } from "@tanstack/react-query"
 import { FileTextIcon, XIcon } from "lucide-react"
 
@@ -10,6 +16,11 @@ import {
   type AttachmentId,
 } from "@/features/attachments/api"
 import { documentFileQueryOptions } from "@/features/attachments/queries"
+import {
+  lastReadingPosition,
+  rememberReadingPosition,
+} from "@/features/attachments/reading-positions"
+import type { ChatId } from "@/features/chats/api"
 import { DesktopFileError } from "@/integrations/desktop"
 import { cn } from "@/lib/utils"
 
@@ -17,6 +28,7 @@ import type { PageRequest } from "../../../-hooks/use-reading-state"
 import { PdfViewer } from "./pdf-viewer"
 
 interface DocumentPaneProps {
+  chatId: ChatId
   tabs: Attachment[]
   active: Attachment
   onActivate: (id: AttachmentId) => void
@@ -45,8 +57,12 @@ function nextTabIndex(key: string, index: number, count: number) {
   }
 }
 
-/** Tabs of open PDFs above the active document. Arrow keys, Home and End move between tabs. */
+/**
+ * Tabs of open documents above the active one. Arrow keys, Home and End move between tabs.
+ * A document stays loaded behind the others once shown, so switching back keeps its place.
+ */
 export function DocumentPane({
+  chatId,
   tabs,
   active,
   onActivate,
@@ -57,6 +73,11 @@ export function DocumentPane({
   className,
 }: DocumentPaneProps) {
   const idPrefix = useId()
+  const [shown, setShown] = useState<AttachmentId[]>([active.id])
+
+  if (!shown.includes(active.id)) {
+    setShown([...shown, active.id])
+  }
 
   const tabId = (id: AttachmentId) => `${idPrefix}-tab-${id}`
   const panelId = `${idPrefix}-panel`
@@ -82,9 +103,11 @@ export function DocumentPane({
     >
       <div
         role="tablist"
-        aria-label="Open PDFs"
+        aria-label="Open documents"
         onKeyDown={moveBetweenTabs}
-        className="relative z-10 flex shrink-0 items-center gap-1 overflow-x-auto border-b bg-background px-2 py-1.5"
+        // Its own compositing layer keeps the bottom border above the drawn
+        // pages, whose layers WebKit may round a pixel into the bar.
+        className="relative z-10 flex shrink-0 transform-gpu items-center gap-1 overflow-x-auto border-b bg-background p-2"
       >
         {tabs.map((tab) => (
           <DocumentTab
@@ -102,15 +125,35 @@ export function DocumentPane({
         role="tabpanel"
         id={panelId}
         aria-labelledby={tabId(active.id)}
-        className="flex min-h-0 flex-1 flex-col"
+        className="relative min-h-0 flex-1"
       >
-        <ActiveDocument
-          key={active.id}
-          attachment={active}
-          onRelink={() => onRelink(active.id)}
-          onMissing={onMissing}
-          pageRequest={pageRequest?.id === active.id ? pageRequest : undefined}
-        />
+        {tabs
+          .filter((tab) => shown.includes(tab.id))
+          .map((tab) => {
+            const selected = tab.id === active.id
+
+            return (
+              <div
+                key={tab.id}
+                inert={!selected}
+                className={cn(
+                  "absolute inset-0 flex flex-col",
+                  !selected && "invisible"
+                )}
+              >
+                <OpenDocument
+                  chatId={chatId}
+                  attachment={tab}
+                  selected={selected}
+                  onRelink={() => onRelink(tab.id)}
+                  onMissing={onMissing}
+                  pageRequest={
+                    pageRequest?.id === tab.id ? pageRequest : undefined
+                  }
+                />
+              </div>
+            )
+          })}
       </div>
     </section>
   )
@@ -137,8 +180,10 @@ function DocumentTab({
   return (
     <div
       className={cn(
-        "group flex max-w-52 min-w-0 shrink-0 items-center rounded-md text-[13px] text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
-        selected && "bg-secondary text-secondary-foreground hover:bg-secondary"
+        "group flex max-w-52 min-w-0 shrink-0 items-center rounded-md text-[13px]",
+        selected
+          ? "selected"
+          : "text-muted-foreground hover:bg-muted hover:text-foreground"
       )}
     >
       <button
@@ -161,7 +206,8 @@ function DocumentTab({
         aria-label={`Close ${attachmentLabel(attachment)}`}
         onClick={onClose}
         className={cn(
-          "mr-1 opacity-0 group-hover:opacity-100 hover:bg-foreground/10 focus-visible:opacity-100 dark:hover:bg-foreground/10",
+          "mr-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+          "hover:bg-foreground/10 dark:hover:bg-foreground/10",
           selected && "opacity-100"
         )}
       >
@@ -171,19 +217,24 @@ function DocumentTab({
   )
 }
 
-interface ActiveDocumentProps {
+interface OpenDocumentProps {
+  chatId: ChatId
   attachment: Attachment
+  /** Whether its tab is the one shown. */
+  selected: boolean
   onRelink: () => void
   onMissing: () => void
   pageRequest?: PageRequest
 }
 
-function ActiveDocument({
+function OpenDocument({
+  chatId,
   attachment,
+  selected,
   onRelink,
   onMissing,
   pageRequest,
-}: ActiveDocumentProps) {
+}: OpenDocumentProps) {
   const file = useQuery({
     ...documentFileQueryOptions(attachment),
     enabled: attachment.available,
@@ -202,7 +253,18 @@ function ActiveDocument({
   }, [missing, attachment.available])
 
   if (file.data) {
-    return <PdfViewer file={file.data} goTo={pageRequest} className="flex-1" />
+    return (
+      <PdfViewer
+        file={file.data}
+        goTo={pageRequest}
+        active={selected}
+        initialPosition={lastReadingPosition(attachment) ?? undefined}
+        onPositionChange={(position) =>
+          rememberReadingPosition(chatId, attachment, position)
+        }
+        className="flex-1"
+      />
+    )
   }
 
   return (

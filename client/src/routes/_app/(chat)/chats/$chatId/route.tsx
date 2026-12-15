@@ -159,6 +159,7 @@ function Conversation({ chatId }: { chatId: ChatId }) {
         documentPane={
           documents.active && (
             <DocumentPane
+              chatId={chatId}
               tabs={documents.open}
               active={documents.active}
               onActivate={reading.openDocument}
@@ -213,7 +214,7 @@ function Conversation({ chatId }: { chatId: ChatId }) {
             onDetach={attachments.detach}
             onEmbed={(id) => attachments.embed([id])}
             onReveal={attachments.reveal}
-            className="absolute top-13.5 right-2 z-20 max-w-[calc(100%-1rem)]"
+            className="absolute top-14 right-2 z-20 max-w-[calc(100%-1rem)]"
           />
         )}
       </ReadingPanes>

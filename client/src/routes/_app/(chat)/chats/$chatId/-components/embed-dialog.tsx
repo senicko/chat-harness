@@ -26,7 +26,7 @@ export function EmbedDialog({
   const subject =
     documents.length === 1
       ? attachmentLabel(documents[0])
-      : `these ${documents.length} PDFs`
+      : `these ${documents.length} documents`
 
   return (
     <AlertDialog
@@ -43,7 +43,7 @@ export function EmbedDialog({
           <AlertDialogDescription>
             Embedding lets the assistant search {subject} and cite pages. It
             runs on this Mac and downloads a 310 MB search model the first time.
-            You can embed later from the PDF menu.
+            You can embed later from the Documents list.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

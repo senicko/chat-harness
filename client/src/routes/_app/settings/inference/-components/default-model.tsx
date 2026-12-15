@@ -23,6 +23,7 @@ import {
   modelsQueryOptions,
 } from "@/features/inference/queries"
 
+import { ContextSize } from "./context-size"
 import { ExtractionModel } from "./extraction-model"
 import { ModelSelect } from "./model-select"
 
@@ -43,14 +44,12 @@ export function DefaultModel() {
   return (
     <Section>
       <SectionHeader>
-        <SectionTitle>Default model</SectionTitle>
+        <SectionTitle>Inference</SectionTitle>
       </SectionHeader>
       <SectionContent>
         <SectionItem>
           <SectionItemText>
-            <SectionItemTitle htmlFor="default-model">
-              New chats
-            </SectionItemTitle>
+            <SectionItemTitle htmlFor="default-model">Chat</SectionItemTitle>
             <SectionItemDescription>
               {ready.length === 0
                 ? "Install a model or add a server first."
@@ -70,6 +69,7 @@ export function DefaultModel() {
           />
         </SectionItem>
         <FieldError>{(defaults.error ?? choose.error)?.message}</FieldError>
+        <ContextSize />
         <ExtractionModel models={ready} />
       </SectionContent>
     </Section>

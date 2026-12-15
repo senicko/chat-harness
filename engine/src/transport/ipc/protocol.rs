@@ -146,6 +146,12 @@ pub(super) enum Command {
         chat_id: ChatId,
         attachment_id: AttachmentId,
     },
+    SaveReadingPosition {
+        chat_id: ChatId,
+        attachment_id: AttachmentId,
+        page: u32,
+        offset: f64,
+    },
 }
 
 /// A context size in tokens. Requests with a size that cannot be chosen are invalid.
@@ -198,7 +204,9 @@ fn classify(error: &anyhow::Error) -> (ErrorCode, String) {
     if let Some(attachment) = error.downcast_ref::<AttachmentError>() {
         let code = match attachment {
             AttachmentError::Unexpected(inner) => return classify(inner),
-            AttachmentError::InvalidPath | AttachmentError::NotPdf => ErrorCode::Invalid,
+            AttachmentError::InvalidPath
+            | AttachmentError::NotPdf
+            | AttachmentError::InvalidReadingPosition => ErrorCode::Invalid,
             AttachmentError::ContentMismatch => ErrorCode::Mismatch,
             AttachmentError::ChatNotFound(_)
             | AttachmentError::AttachmentNotFound(_)
@@ -257,6 +265,7 @@ mod tests {
         assert_eq!(code(ChatError::RequestConflict), "conflict");
         assert_eq!(code(AttachmentError::NotPdf), "invalid");
         assert_eq!(code(AttachmentError::InvalidPath), "invalid");
+        assert_eq!(code(AttachmentError::InvalidReadingPosition), "invalid");
         assert_eq!(code(AttachmentError::ContentMismatch), "mismatch");
         assert_eq!(
             code(AttachmentError::FileNotFound(PathBuf::new())),

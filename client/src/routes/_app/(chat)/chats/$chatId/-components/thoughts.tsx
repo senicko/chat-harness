@@ -14,13 +14,12 @@ interface ThoughtsProps {
   thinking: boolean
 }
 
-/** Expands the active reasoning section until the user overrides its disclosure state. */
+/** A reasoning section that starts collapsed, even while the model is thinking. */
 export function Thoughts({ reasoning, thinking }: ThoughtsProps) {
-  const [openedByUser, setOpenedByUser] = useState<boolean>()
-  const open = openedByUser ?? thinking
+  const [open, setOpen] = useState(false)
 
   return (
-    <Collapsible open={open} onOpenChange={setOpenedByUser}>
+    <Collapsible open={open} onOpenChange={setOpen}>
       <CollapsibleTrigger className="group flex items-center gap-1.5 rounded-md text-xs/[18px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
         {thinking ? (
           <Spinner aria-hidden className="size-3.5" />

@@ -60,11 +60,11 @@
   --popover-foreground: oklch(0.147 0.004 49.25);
   --primary: var(--color-stone-700);
   --primary-foreground: oklch(0.985 0.001 106.423);
-  --secondary: oklch(0.97 0.001 106.424);
+  --secondary: oklch(0.94 0.002 75);
   --secondary-foreground: oklch(0.216 0.006 56.043);
-  --muted: oklch(0.97 0.001 106.424);
+  --muted: oklch(0.94 0.002 75);
   --muted-foreground: oklch(0.553 0.013 58.071);
-  --accent: oklch(0.97 0.001 106.424);
+  --accent: oklch(0.94 0.002 75);
   --accent-foreground: oklch(0.216 0.006 56.043);
   --destructive: oklch(0.577 0.245 27.325);
   --border: oklch(0.923 0.003 48.717);
@@ -80,7 +80,7 @@
   --sidebar-foreground: oklch(0.147 0.004 49.25);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: oklch(0.97 0.001 106.424);
+  --sidebar-accent: oklch(1 0 0);
   --sidebar-accent-foreground: oklch(0.216 0.006 56.043);
   --sidebar-border: oklch(0.923 0.003 48.717);
   --sidebar-ring: oklch(0.709 0.01 56.259);
@@ -144,9 +144,40 @@
   backdrop-filter: blur(var(--blur-md));
 }
 
-/* The desktop window draws the macOS sidebar material behind the page. */
+/* Matches of a search in a PDF, and the one being shown. */
+::highlight(pdf-match) {
+  background-color: color-mix(in oklab, oklch(0.88 0.17 95) 55%, transparent);
+}
+
+::highlight(pdf-match-active) {
+  background-color: color-mix(in oklab, oklch(0.76 0.17 60) 75%, transparent);
+}
+
+/* A selected or current item in the colors of a secondary button. */
+@utility selected {
+  background-color: var(--secondary);
+  color: var(--secondary-foreground);
+
+  &:hover {
+    background-color: color-mix(
+      in oklch,
+      var(--secondary),
+      var(--foreground) 5%
+    );
+  }
+}
+
+/* The macOS sidebar material the desktop window draws, toned down with a tint of the sidebar color. */
+@utility bg-material {
+  background-color: color-mix(in oklab, var(--sidebar) 85%, transparent);
+}
+
 [data-slot="sidebar-inner"] {
-  background-color: transparent;
+  @apply bg-material;
+}
+
+[data-slot="sidebar-inner"] [data-active] {
+  background-color: var(--background);
 }
 
 /* Syntax colors of the Xcode default themes. */

@@ -30,10 +30,11 @@ export function ExtractionModel({ models }: { models: Selection[] }) {
       <SectionItem>
         <SectionItemText>
           <SectionItemTitle htmlFor="extraction-model">
-            Reading facts
+            Fact reading
           </SectionItemTitle>
           <SectionItemDescription>
-            Reads facts from attached PDFs. A smaller model finishes sooner.
+            Reads facts from attached documents. A smaller model finishes
+            sooner.
           </SectionItemDescription>
         </SectionItemText>
         <ModelSelect

@@ -46,6 +46,22 @@ pub struct Attachment {
     pub document: Document,
 }
 
+/// Where a document was last read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReadingPosition {
+    /// The page at the top of the view, numbered from 1.
+    pub page: u32,
+    /// How far down that page the view starts, from 0 at its top edge to 1 at its bottom edge.
+    pub offset: f64,
+}
+
+impl ReadingPosition {
+    /// A position on a page, or None when the page is 0 or the offset is outside 0 to 1.
+    pub fn new(page: u32, offset: f64) -> Option<Self> {
+        (page >= 1 && (0.0..=1.0).contains(&offset)).then_some(Self { page, offset })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fingerprint {
     pub sha256: String,
@@ -87,6 +103,20 @@ pub trait DocumentRepository: Send + Sync {
     /// Removes an attachment and its document once nothing uses it. Returns false if the
     /// attachment does not exist.
     async fn detach(&self, chat_id: ChatId, id: AttachmentId) -> anyhow::Result<bool>;
+
+    /// Returns where each document was last read, in the order given. Documents never read or not
+    /// stored have no position.
+    async fn reading_positions(
+        &self,
+        ids: &[DocumentId],
+    ) -> anyhow::Result<Vec<Option<ReadingPosition>>>;
+
+    /// Records where a document was last read, replacing the previous position.
+    async fn save_reading_position(
+        &self,
+        id: DocumentId,
+        position: ReadingPosition,
+    ) -> anyhow::Result<()>;
 }
 
 #[async_trait]
