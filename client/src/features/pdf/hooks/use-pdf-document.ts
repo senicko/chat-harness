@@ -14,32 +14,32 @@ type PdfDocumentState =
 
 /** Opens a PDF file and destroys it when the file changes or the caller unmounts. */
 export function usePdfDocument(file: Blob): PdfDocumentState {
-  const [state, setState] = useState<{
+  const [opened, setOpened] = useState<{
     file: Blob
-    state: PdfDocumentState
+    result: PdfDocumentState
   }>()
 
   useEffect(() => {
     let active = true
-    let opened: PdfDocument | undefined
+    let pdf: PdfDocument | undefined
 
     const open = async () => {
-      opened = await pdfEngine.open(file)
+      pdf = await pdfEngine.open(file)
 
       if (!active) {
-        await opened.destroy()
+        await pdf.destroy()
 
         return
       }
 
-      const { width, height } = await opened.page(1)
+      const { width, height } = await pdf.page(1)
 
       if (active) {
-        setState({
+        setOpened({
           file,
-          state: {
+          result: {
             status: "ready",
-            document: opened,
+            document: pdf,
             pageSize: { width, height },
           },
         })
@@ -48,16 +48,16 @@ export function usePdfDocument(file: Blob): PdfDocumentState {
 
     open().catch((error: unknown) => {
       if (active) {
-        setState({ file, state: { status: "error", error } })
+        setOpened({ file, result: { status: "error", error } })
       }
     })
 
     return () => {
       active = false
 
-      opened?.destroy().catch((error: unknown) => console.error(error))
+      pdf?.destroy().catch((error: unknown) => console.error(error))
     }
   }, [file])
 
-  return state?.file === file ? state.state : { status: "loading" }
+  return opened?.file === file ? opened.result : { status: "loading" }
 }

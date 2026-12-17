@@ -1,18 +1,27 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { parseEntityFacts } from "../src/routes/_app/(chat)/chats/$chatId/-utils/entity-facts.ts"
+import { readToolActivity } from "../src/features/chats/tool-details.ts"
 import {
   buildGraph,
   entityKey,
+  factEdgeId,
   factsOf,
-} from "../src/routes/_app/(chat)/chats/$chatId/-utils/entity-graph.ts"
+} from "../src/features/entity-graph/utils/entity-graph.ts"
+import {
+  graphTabId,
+  graphTabs,
+  graphTitle,
+} from "../src/routes/_app/(chat)/chats/$chatId/-utils/graph-tabs.ts"
+import { openDocuments } from "../src/routes/_app/(chat)/chats/$chatId/-utils/open-documents.ts"
+import {
+  layoutKey,
+  settleLayout,
+} from "../src/features/entity-graph/utils/force-layout.ts"
 import {
   borderPoint,
   edgeLabelFits,
-  layoutGraph,
-  nodeSize,
-} from "../src/routes/_app/(chat)/chats/$chatId/-utils/graph-layout.ts"
+} from "../src/features/entity-graph/utils/graph-geometry.ts"
 
 const fact = (subject, predicate, object) => ({
   subject,
@@ -33,11 +42,26 @@ const details = {
   ],
 }
 
+const lookup = (id, status, lookupDetails) => ({
+  type: "tool",
+  ...readToolActivity({
+    id,
+    name: "lookUpEntity",
+    status,
+    details: lookupDetails,
+  }),
+})
+
+const entityFactsOf = (lookupDetails) =>
+  lookup("c1", "completed", lookupDetails).entityFacts
+
 test("entity lookup details are read only in their expected shape", () => {
-  assert.deepEqual(parseEntityFacts(details), details)
-  assert.equal(parseEntityFacts(undefined), undefined)
-  assert.equal(parseEntityFacts({ entities: [], facts: [{}] }), undefined)
-  assert.equal(parseEntityFacts({ entities: {}, facts: [] }), undefined)
+  assert.deepEqual(entityFactsOf(details), details)
+  assert.equal(entityFactsOf(undefined), undefined)
+  assert.equal(entityFactsOf({ entities: [], facts: [{}] }), undefined)
+  assert.equal(entityFactsOf({ entities: {}, facts: [] }), undefined)
+  assert.equal(lookup("c1", "running", details).entityFacts, undefined)
+  assert.equal("details" in lookup("c1", "completed", details), false)
 })
 
 test("spellings of one name share a node and facts become labelled edges", () => {
@@ -71,15 +95,15 @@ test("layouts are repeatable and keep labels apart", () => {
       fact("Two-Phase Commit", "relates_to", `concept number ${index}`)
     ),
   })
-  const nodes = graph.nodes.map((node) => ({
-    id: node.id,
-    size: nodeSize(node.label),
-    focus: node.focus,
-  }))
-  const first = layoutGraph(nodes, graph.edges)
+  const first = settleLayout(graph)
+  const ids = [...first.keys()]
   const boxes = [...first.values()]
 
-  assert.deepEqual(layoutGraph(nodes, graph.edges), first)
+  assert.deepEqual(settleLayout(graph), first)
+  assert.deepEqual(
+    ids,
+    graph.nodes.map((node) => node.id)
+  )
 
   for (let i = 0; i < boxes.length; i++) {
     for (let j = i + 1; j < boxes.length; j++) {
@@ -89,7 +113,7 @@ test("layouts are repeatable and keep labels apart", () => {
         Math.abs(a.x - b.x) >= (a.width + b.width) / 2 ||
         Math.abs(a.y - b.y) >= (a.height + b.height) / 2
 
-      assert.ok(apart, `${nodes[i].id} overlaps ${nodes[j].id}`)
+      assert.ok(apart, `${ids[i]} overlaps ${ids[j]}`)
     }
   }
 })
@@ -112,4 +136,81 @@ test("edge labels show only where the line between nodes is long enough", () => 
   )
   assert.equal(edgeLabelFits(start, { x: 0, y: 40 }, "decides to commit"), true)
   assert.equal(edgeLabelFits(start, start, "is a"), false)
+})
+
+test("each fact points at the edge that draws it", () => {
+  const graph = buildGraph(details)
+  const edges = new Set(graph.edges.map((edge) => edge.id))
+
+  assert.ok(details.facts.slice(0, 3).every((f) => edges.has(factEdgeId(f))))
+  assert.equal(edges.has(factEdgeId(details.facts[3])), false)
+})
+
+test("graphs are named after the closest match", () => {
+  assert.equal(graphTitle(details), "Two-Phase Commit")
+  assert.equal(graphTitle({ entities: [], facts: [] }), "Entity graph")
+})
+
+const messages = [
+  {
+    id: "m1",
+    parts: [
+      lookup("c1", "completed", details),
+      lookup("c2", "running", details),
+      lookup("c3", "completed", { entities: [], facts: [] }),
+      { type: "tool", id: "c4", name: "getTime", status: "completed" },
+    ],
+  },
+  { id: "m2", parts: [lookup("c1", "completed", details)] },
+]
+
+test("only completed lookups that found facts open as graph tabs", () => {
+  const tabs = graphTabs(messages)
+
+  assert.deepEqual(
+    [...tabs.keys()],
+    [graphTabId("m1", "c1"), graphTabId("m2", "c1")]
+  )
+  assert.deepEqual(tabs.get(graphTabId("m1", "c1")), {
+    id: graphTabId("m1", "c1"),
+    title: "Two-Phase Commit",
+    entityFacts: details,
+  })
+})
+
+test("graph tabs sit between document tabs and vanish with their message", () => {
+  const graph = graphTabId("m1", "c1")
+  const attachment = { id: "a", name: "Book.pdf" }
+  const tabs = { open: ["a", graph, graphTabId("gone", "c1")], active: graph }
+
+  const shown = openDocuments(tabs, [attachment], graphTabs(messages))
+
+  assert.deepEqual(
+    shown.open.map((tab) => [tab.kind, tab.id]),
+    [
+      ["document", "a"],
+      ["graph", graph],
+    ]
+  )
+  assert.equal(shown.active?.kind, "graph")
+  assert.equal(openDocuments(tabs, [attachment], new Map()).active?.id, "a")
+})
+
+test("layoutKey matches graphs built from equal facts and differs when a fact is added", () => {
+  const facts = [fact("Ada", "wrote", "Notes"), fact("Ada", "knew", "Babbage")]
+  const entities = [{ name: "Ada", kind: "person", mentions: 3 }]
+
+  const first = buildGraph({ entities, facts })
+  const again = buildGraph({
+    entities: structuredClone(entities),
+    facts: structuredClone(facts),
+  })
+  const grown = buildGraph({
+    entities,
+    facts: [...facts, fact("Babbage", "built", "Engine")],
+  })
+
+  assert.notEqual(first, again)
+  assert.equal(layoutKey(first), layoutKey(again))
+  assert.notEqual(layoutKey(first), layoutKey(grown))
 })

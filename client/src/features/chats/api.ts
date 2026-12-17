@@ -1,5 +1,7 @@
 import { sidecar } from "@/integrations/sidecar"
 
+import { readToolActivity, type EntityFacts } from "./tool-details"
+
 export type ChatId = string
 export type MessageId = string
 
@@ -26,6 +28,12 @@ export interface ToolActivity {
   status: "running" | "completed" | "interrupted" | "failed"
   /** Optional plain text supplied for the activity timeline. */
   result?: string
+  /** Facts a completed entity lookup found. */
+  entityFacts?: EntityFacts
+}
+
+/** A tool activity as the engine sends it. */
+export type EngineToolActivity = Omit<ToolActivity, "entityFacts"> & {
   /** Optional structured result in a shape that depends on the tool. */
   details?: unknown
 }
@@ -34,6 +42,10 @@ export type MessagePart =
   | { type: "reasoning"; text: string }
   | { type: "text"; text: string }
   | ({ type: "tool" } & ToolActivity)
+
+type EngineMessagePart =
+  | Exclude<MessagePart, { type: "tool" }>
+  | ({ type: "tool" } & EngineToolActivity)
 
 export interface Message {
   clientRequestId?: string
@@ -64,6 +76,21 @@ export type ReplyEvent =
   | { event: "reasoning" | "delta"; data: ReplyDelta }
   | { event: "tool"; data: ToolActivity }
 
+type EngineMessage = Omit<Message, "parts"> & { parts: EngineMessagePart[] }
+
+type EngineReplyEvent =
+  | Exclude<ReplyEvent, { event: "tool" }>
+  | { event: "tool"; data: EngineToolActivity }
+
+function readMessage(message: EngineMessage): Message {
+  return {
+    ...message,
+    parts: message.parts.map((part) =>
+      part.type === "tool" ? { type: "tool", ...readToolActivity(part) } : part
+    ),
+  }
+}
+
 /** Chats shown in the sidebar. */
 export const listChats = () => sidecar.request<Chat[]>("listChats")
 
@@ -89,11 +116,15 @@ export const deleteChat = (chatId: ChatId) =>
 
 /** Messages of a chat, oldest first. */
 export const listMessages = (chatId: ChatId) =>
-  sidecar.request<Message[]>("listMessages", { chatId })
+  sidecar
+    .request<EngineMessage[]>("listMessages", { chatId })
+    .then((messages) => messages.map(readMessage))
 
 /** Sends a prompt and resolves the saved user message. */
 export const sendMessage = (chatId: ChatId, prompt: Prompt) =>
-  sidecar.request<Message>("sendMessage", { chatId, ...prompt })
+  sidecar
+    .request<EngineMessage>("sendMessage", { chatId, ...prompt })
+    .then(readMessage)
 
 /** Asks the engine to stop a reply. Stale means the reply had already ended. */
 export const stopReply = (chatId: ChatId, replyId: MessageId) =>
@@ -126,6 +157,13 @@ export const subscribe = (
   replyId: MessageId,
   receive: (event: ReplyEvent) => void
 ) =>
-  sidecar.subscribe<ReplyEvent>({ chatId, replyId }, receive, () =>
-    receive({ event: "disconnected" })
+  sidecar.subscribe<EngineReplyEvent>(
+    { chatId, replyId },
+    (event) =>
+      receive(
+        event.event === "tool"
+          ? { event: "tool", data: readToolActivity(event.data) }
+          : event
+      ),
+    () => receive({ event: "disconnected" })
   )

@@ -4,6 +4,7 @@ import test from "node:test"
 import { fileName } from "../src/lib/file-name.ts"
 import { formatBytes } from "../src/lib/format-bytes.ts"
 import { formatPercent } from "../src/lib/format-percent.ts"
+import { formatCount } from "../src/lib/format-text.ts"
 import { formatTokens } from "../src/lib/format-tokens.ts"
 import { createStore } from "../src/lib/store.ts"
 import { isDataUrl, isWebUrl } from "../src/lib/url.ts"
@@ -68,4 +69,10 @@ test("stores notify subscribers until they unsubscribe", () => {
 
   assert.equal(store.get(), 3)
   assert.equal(calls, 1)
+})
+
+test("counts add an s to the noun unless there is exactly one", () => {
+  assert.equal(formatCount(1, "relation"), "1 relation")
+  assert.equal(formatCount(0, "relation"), "0 relations")
+  assert.equal(formatCount(12, "relation"), "12 relations")
 })

@@ -4,12 +4,7 @@ import {
   canEmbed,
   type Attachment,
 } from "@/features/attachments/api"
-
-import {
-  offerEmbedding,
-  openDocument,
-  reportAttachFailure,
-} from "../-hooks/use-reading-state"
+import { useReadingStore } from "@/store/use-reading-store"
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
@@ -24,7 +19,7 @@ export async function attachPdfs(chatId: ChatId, paths: string[]) {
   const attached: Attachment[] = []
   const failures: unknown[] = []
 
-  reportAttachFailure(chatId, undefined)
+  useReadingStore.getState().attachStarted(chatId)
 
   for (const path of paths) {
     try {
@@ -36,26 +31,24 @@ export async function attachPdfs(chatId: ChatId, paths: string[]) {
 
   const last = attached.at(-1)
 
-  if (!last) {
-    if (failures.length > 0) {
-      throw failures[0]
-    }
+  if (!last && failures.length > 0) {
+    throw failures[0]
+  }
 
+  if (!last) {
     return attached
   }
 
-  openDocument(chatId, last.id)
-  offerEmbedding(
-    chatId,
-    attached.filter(canEmbed).map((attachment) => attachment.id)
-  )
+  const failure =
+    failures.length > 0
+      ? `${failures.length} of ${paths.length} documents could not be attached. ${errorMessage(failures[0])}`
+      : undefined
 
-  if (failures.length > 0) {
-    reportAttachFailure(
-      chatId,
-      `${failures.length} of ${paths.length} documents could not be attached. ${errorMessage(failures[0])}`
-    )
-  }
+  useReadingStore.getState().attachFinished(chatId, {
+    opened: last.id,
+    embedOffer: attached.filter(canEmbed).map((attachment) => attachment.id),
+    failure,
+  })
 
   return attached
 }

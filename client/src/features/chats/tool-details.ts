@@ -1,3 +1,5 @@
+import type { EngineToolActivity, ToolActivity } from "./api"
+
 /** The engine tool whose results carry entity facts. */
 export const ENTITY_LOOKUP_TOOL = "lookUpEntity"
 
@@ -43,8 +45,7 @@ const isFact = (value: unknown): value is EntityFact =>
   hasStrings(value, ["subject", "predicate", "object", "source", "href"]) &&
   typeof value.confidence === "number"
 
-/** Reads the details of an entity lookup, or returns undefined when they have another shape. */
-export function parseEntityFacts(details: unknown): EntityFacts | undefined {
+function parseEntityFacts(details: unknown): EntityFacts | undefined {
   if (
     !isRecord(details) ||
     !Array.isArray(details.entities) ||
@@ -56,4 +57,20 @@ export function parseEntityFacts(details: unknown): EntityFacts | undefined {
   }
 
   return { entities: details.entities, facts: details.facts }
+}
+
+/**
+ * Reads the structured result of a tool activity. A completed entity lookup whose details have the
+ * expected shape carries its entity facts. Other details are dropped.
+ */
+export function readToolActivity({
+  details,
+  ...activity
+}: EngineToolActivity): ToolActivity {
+  const entityFacts =
+    activity.name === ENTITY_LOOKUP_TOOL && activity.status === "completed"
+      ? parseEntityFacts(details)
+      : undefined
+
+  return entityFacts ? { ...activity, entityFacts } : activity
 }

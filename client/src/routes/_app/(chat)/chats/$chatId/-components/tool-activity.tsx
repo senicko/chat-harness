@@ -8,11 +8,13 @@ import {
 
 import { Spinner } from "@/components/ui/spinner"
 import type { ToolActivity } from "@/features/chats/api"
+import { ENTITY_LOOKUP_TOOL } from "@/features/chats/tool-details"
+import { EntityGraph } from "@/features/entity-graph/entity-graph"
 import { formatIdentifier } from "@/lib/format-text"
 import { cn } from "@/lib/utils"
+import type { TabId } from "@/store/use-reading-store"
 
-import { ENTITY_LOOKUP_TOOL, parseEntityFacts } from "../-utils/entity-facts"
-import { EntityGraph } from "./entity-graph"
+import { useReadingLinks } from "./reading-links"
 
 const ICON_CLASS = "mt-0.5 size-3.5 shrink-0"
 
@@ -38,9 +40,22 @@ function ToolIcon({ name, status }: Pick<ToolActivity, "name" | "status">) {
   }
 }
 
+function toolTitle(status: ToolActivity["status"], label: string) {
+  switch (status) {
+    case "running":
+      return `Using ${label}…`
+    case "interrupted":
+      return `Interrupted ${label}`
+    case "failed":
+      return `Failed to use ${label}`
+    case "completed":
+      return `Used ${label}`
+  }
+}
+
 interface ToolActivityRowProps extends ToolActivity {
-  /** Receives citation links from tool results. */
-  onAppLink?: (url: string) => void
+  /** The document pane tab that shows the graph of an entity lookup. */
+  graphTabId: TabId
 }
 
 /**
@@ -51,25 +66,13 @@ export function ToolActivityRow({
   name,
   status,
   result,
-  details,
-  onAppLink,
+  entityFacts,
+  graphTabId,
 }: ToolActivityRowProps) {
-  const label = formatIdentifier(name)
-  const entityFacts =
-    name === ENTITY_LOOKUP_TOOL && status === "completed"
-      ? parseEntityFacts(details)
-      : undefined
+  const { openCitation, openGraph } = useReadingLinks()
 
   const failed = status === "failed"
-  const running = status === "running"
-
-  const title = running
-    ? `Using ${label}…`
-    : status === "interrupted"
-      ? `Interrupted ${label}`
-      : failed
-        ? `Failed to use ${label}`
-        : `Used ${label}`
+  const title = toolTitle(status, formatIdentifier(name))
 
   return (
     <div>
@@ -90,7 +93,11 @@ export function ToolActivityRow({
         </div>
       </div>
       {entityFacts && entityFacts.facts.length > 0 && (
-        <EntityGraph data={entityFacts} onOpenSource={onAppLink} />
+        <EntityGraph
+          entityFacts={entityFacts}
+          onOpenSource={openCitation}
+          onExpand={() => openGraph(graphTabId)}
+        />
       )}
     </div>
   )

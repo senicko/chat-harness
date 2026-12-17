@@ -5,8 +5,9 @@ import {
   matchOffsets,
   pageMatches,
   searchPattern,
+  searchStatus,
   stepMatch,
-} from "../src/routes/_app/(chat)/chats/$chatId/-utils/pdf-search.ts"
+} from "../src/features/pdf/utils/pdf-search.ts"
 
 test("a blank query has no pattern", () => {
   assert.equal(searchPattern(""), undefined)
@@ -44,4 +45,20 @@ test("stepping through matches wraps around", () => {
   assert.equal(stepMatch(2, 3, 1), 0)
   assert.equal(stepMatch(0, 3, -1), 2)
   assert.equal(stepMatch(1, 3, 1), 2)
+})
+
+test("search status shows progress, the match position or no results", () => {
+  assert.equal(
+    searchStatus({ pending: true, query: "a", position: 0, count: 2 }),
+    "Searching"
+  )
+  assert.equal(searchStatus({ pending: false, query: "  ", count: 0 }), "")
+  assert.equal(
+    searchStatus({ pending: false, query: "a", count: 0 }),
+    "No results"
+  )
+  assert.equal(
+    searchStatus({ pending: false, query: "a", position: 1, count: 3 }),
+    "2 / 3"
+  )
 })

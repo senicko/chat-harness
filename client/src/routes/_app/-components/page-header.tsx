@@ -1,6 +1,8 @@
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar"
 import { cn } from "@/lib/utils"
 
+import { useFullscreen } from "../-hooks/use-fullscreen"
+
 interface PageHeaderProps {
   title: string
   className?: string
@@ -8,7 +10,8 @@ interface PageHeaderProps {
 
 export function PageHeader({ title, className }: PageHeaderProps) {
   const { isMobile, state } = useSidebar()
-  const besideTrafficLights = isMobile || state === "collapsed"
+  const fullscreen = useFullscreen()
+  const besideTrafficLights = !fullscreen && (isMobile || state === "collapsed")
 
   return (
     <header

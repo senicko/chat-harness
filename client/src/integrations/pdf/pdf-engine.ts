@@ -1,6 +1,6 @@
 export interface PdfEngine {
   /** Parses a PDF. The document holds parser resources until destroyed. */
-  open(data: Blob): Promise<PdfDocument>
+  open(file: Blob): Promise<PdfDocument>
 }
 
 export interface PdfDocument {

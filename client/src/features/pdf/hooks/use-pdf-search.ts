@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 
 import type { PdfDocument } from "@/integrations/pdf"
 
-import { pageMatches, searchPattern, type PdfMatch } from "../-utils/pdf-search"
+import { pageMatches, searchPattern, type PdfMatch } from "../utils/pdf-search"
 import { useSettledValue } from "./use-settled-value"
 
 const SEARCH_SETTLE_MS = 150
@@ -35,7 +35,7 @@ function pageText(pdf: PdfDocument, pageNumber: number) {
 
 /**
  * The matches of a query in every page of a document, once typing pauses.
- * `query` is the query the matches belong to.
+ * The returned query is the one the matches belong to.
  */
 export function usePdfSearch(pdf: PdfDocument | undefined, query: string) {
   const settled = useSettledValue(query, SEARCH_SETTLE_MS)

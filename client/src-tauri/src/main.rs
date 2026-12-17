@@ -2,6 +2,7 @@
 
 mod corners;
 mod documents;
+mod fullscreen;
 mod menu;
 mod sidecar;
 
@@ -33,6 +34,7 @@ fn main() {
         .setup(|app| {
             for window in app.webview_windows().into_values() {
                 corners::apply(&window)?;
+                fullscreen::apply(&window)?;
             }
 
             Ok(())

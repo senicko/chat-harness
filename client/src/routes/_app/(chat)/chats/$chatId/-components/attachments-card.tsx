@@ -2,7 +2,6 @@ import {
   EllipsisIcon,
   FileTextIcon,
   FolderOpenIcon,
-  LinkIcon,
   Minimize2Icon,
   SparklesIcon,
   XIcon,
@@ -36,8 +35,7 @@ interface AttachmentsCardProps {
   activeId?: AttachmentId
   error: Error | null
   busy: boolean
-  collapsed: boolean
-  onCollapsedChange: (collapsed: boolean) => void
+  onCollapse: () => void
   onOpen: (id: AttachmentId) => void
   onRelink: (id: AttachmentId) => void
   onDetach: (id: AttachmentId) => void
@@ -46,14 +44,13 @@ interface AttachmentsCardProps {
   className?: string
 }
 
-/** Floating list of the PDFs attached to a chat that collapses to a small linked button. */
+/** Floating list of the PDFs attached to a chat. */
 export function AttachmentsCard({
   attachments,
   activeId,
   error,
   busy,
-  collapsed,
-  onCollapsedChange,
+  onCollapse,
   onOpen,
   onRelink,
   onDetach,
@@ -61,25 +58,6 @@ export function AttachmentsCard({
   onReveal,
   className,
 }: AttachmentsCardProps) {
-  if (collapsed) {
-    return (
-      <Button
-        variant="outline"
-        size="sm"
-        aria-label="Show attached documents"
-        title="Show attached documents"
-        onClick={() => onCollapsedChange(false)}
-        className={cn(
-          "bg-glass font-normal text-muted-foreground shadow-md hover:text-foreground dark:bg-glass",
-          className
-        )}
-      >
-        <LinkIcon />
-        <span className="tabular-nums">{attachments.length}</span>
-      </Button>
-    )
-  }
-
   return (
     <section
       aria-label="Attached documents"
@@ -95,7 +73,7 @@ export function AttachmentsCard({
           size="icon-xs"
           aria-label="Hide attached documents"
           title="Hide attached documents"
-          onClick={() => onCollapsedChange(true)}
+          onClick={onCollapse}
         >
           <Minimize2Icon />
         </Button>

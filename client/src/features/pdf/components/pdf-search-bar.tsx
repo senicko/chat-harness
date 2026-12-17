@@ -1,9 +1,11 @@
-import type { Ref } from "react"
+import type { KeyboardEvent, Ref } from "react"
 import { ChevronDownIcon, ChevronUpIcon, XIcon } from "lucide-react"
 
 import { SearchInput } from "@/components/search-input"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+
+import { searchShortcut, searchStatus } from "../utils/pdf-search"
 
 interface PdfSearchBarProps {
   query: string
@@ -33,13 +35,42 @@ export function PdfSearchBar({
   inputRef,
   className,
 }: PdfSearchBarProps) {
-  const status = pending
-    ? "Searching"
-    : !query.trim()
-      ? ""
-      : position === undefined
-        ? "No results"
-        : `${position + 1} / ${count}`
+  const status = searchStatus({ pending, query, position, count })
+
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    const shortcut = searchShortcut(event)
+
+    switch (shortcut) {
+      case "next":
+      case "previous": {
+        if (count === 0 && event.key !== "Enter") {
+          return
+        }
+
+        event.preventDefault()
+
+        if (count > 0) {
+          onStep(shortcut === "next" ? 1 : -1)
+        }
+
+        return
+      }
+
+      case "close": {
+        event.preventDefault()
+
+        onClose()
+
+        return
+      }
+
+      case "focus": {
+        event.preventDefault()
+
+        event.currentTarget.select()
+      }
+    }
+  }
 
   return (
     <div
@@ -57,34 +88,7 @@ export function PdfSearchBar({
         autoFocus
         value={query}
         onChange={(event) => onQueryChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault()
-
-            if (count > 0) {
-              onStep(event.shiftKey ? -1 : 1)
-            }
-          } else if (event.key === "Escape") {
-            event.preventDefault()
-
-            onClose()
-          } else if (
-            (event.metaKey || event.ctrlKey) &&
-            event.key.toLowerCase() === "g" &&
-            count > 0
-          ) {
-            event.preventDefault()
-
-            onStep(event.shiftKey ? -1 : 1)
-          } else if (
-            (event.metaKey || event.ctrlKey) &&
-            event.key.toLowerCase() === "f"
-          ) {
-            event.preventDefault()
-
-            event.currentTarget.select()
-          }
-        }}
+        onKeyDown={onKeyDown}
         className="min-w-0 flex-1"
         inputClassName="h-7 border-transparent bg-transparent shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
       />

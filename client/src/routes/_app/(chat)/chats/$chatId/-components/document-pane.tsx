@@ -1,43 +1,32 @@
-import {
-  useEffect,
-  useEffectEvent,
-  useId,
-  useState,
-  type KeyboardEvent,
-} from "react"
-import { useQuery } from "@tanstack/react-query"
-import { FileTextIcon, XIcon } from "lucide-react"
+import { useId, useState, type KeyboardEvent } from "react"
+import { FileTextIcon, NetworkIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
-import {
-  attachmentLabel,
-  type Attachment,
-  type AttachmentId,
-} from "@/features/attachments/api"
-import { documentFileQueryOptions } from "@/features/attachments/queries"
-import {
-  lastReadingPosition,
-  rememberReadingPosition,
-} from "@/features/attachments/reading-positions"
+import { attachmentLabel, type Attachment } from "@/features/attachments/api"
 import type { ChatId } from "@/features/chats/api"
+import { GraphView } from "@/features/entity-graph/graph-view"
+import { PdfViewer } from "@/features/pdf/pdf-viewer"
 import { DesktopFileError } from "@/integrations/desktop"
 import { cn } from "@/lib/utils"
+import {
+  selectPageRequest,
+  useReadingStore,
+  type TabId,
+} from "@/store/use-reading-store"
 
-import type { PageRequest } from "../../../-hooks/use-reading-state"
-import { PdfViewer } from "./pdf-viewer"
+import { useDocumentFile } from "../-hooks/use-document-file"
+import { useRememberReadingPosition } from "../-hooks/use-reading-position"
+import type { PaneTab } from "../-utils/open-documents"
+import { useReadingLinks } from "./reading-links"
 
 interface DocumentPaneProps {
   chatId: ChatId
-  tabs: Attachment[]
-  active: Attachment
-  onActivate: (id: AttachmentId) => void
-  onClose: (id: AttachmentId) => void
-  onRelink: (id: AttachmentId) => void
-  /** Called when the active file turns out to be missing. */
-  onMissing: () => void
-  /** A page to scroll the active document to. */
-  pageRequest?: PageRequest
+  tabs: PaneTab[]
+  active: PaneTab
+  onActivate: (id: TabId) => void
+  onClose: (id: TabId) => void
+  onRelink: (id: TabId) => void
   className?: string
 }
 
@@ -58,8 +47,8 @@ function nextTabIndex(key: string, index: number, count: number) {
 }
 
 /**
- * Tabs of open documents above the active one. Arrow keys, Home and End move between tabs.
- * A document stays loaded behind the others once shown, so switching back keeps its place.
+ * Tabs of open documents and graphs above the active one. Arrow keys, Home and End move between
+ * tabs. A tab stays loaded behind the others once shown, so switching back keeps its place.
  */
 export function DocumentPane({
   chatId,
@@ -68,18 +57,17 @@ export function DocumentPane({
   onActivate,
   onClose,
   onRelink,
-  onMissing,
-  pageRequest,
   className,
 }: DocumentPaneProps) {
   const idPrefix = useId()
-  const [shown, setShown] = useState<AttachmentId[]>([active.id])
+  const [shown, setShown] = useState<TabId[]>([active.id])
+  const { openCitation } = useReadingLinks()
 
   if (!shown.includes(active.id)) {
     setShown([...shown, active.id])
   }
 
-  const tabId = (id: AttachmentId) => `${idPrefix}-tab-${id}`
+  const tabId = (id: TabId) => `${idPrefix}-tab-${id}`
   const panelId = `${idPrefix}-panel`
 
   const moveBetweenTabs = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -112,7 +100,7 @@ export function DocumentPane({
         {tabs.map((tab) => (
           <DocumentTab
             key={tab.id}
-            attachment={tab}
+            tab={tab}
             id={tabId(tab.id)}
             panelId={panelId}
             selected={tab.id === active.id}
@@ -141,16 +129,20 @@ export function DocumentPane({
                   !selected && "invisible"
                 )}
               >
-                <OpenDocument
-                  chatId={chatId}
-                  attachment={tab}
-                  selected={selected}
-                  onRelink={() => onRelink(tab.id)}
-                  onMissing={onMissing}
-                  pageRequest={
-                    pageRequest?.id === tab.id ? pageRequest : undefined
-                  }
-                />
+                {tab.kind === "graph" ? (
+                  <GraphView
+                    entityFacts={tab.entityFacts}
+                    onOpenSource={openCitation}
+                    className="flex-1"
+                  />
+                ) : (
+                  <OpenDocument
+                    chatId={chatId}
+                    attachment={tab.attachment}
+                    selected={selected}
+                    onRelink={() => onRelink(tab.id)}
+                  />
+                )}
               </div>
             )
           })}
@@ -160,7 +152,7 @@ export function DocumentPane({
 }
 
 interface DocumentTabProps {
-  attachment: Attachment
+  tab: PaneTab
   id: string
   /** ID of the panel that shows the active document. */
   panelId: string
@@ -170,13 +162,17 @@ interface DocumentTabProps {
 }
 
 function DocumentTab({
-  attachment,
+  tab,
   id,
   panelId,
   selected,
   onSelect,
   onClose,
 }: DocumentTabProps) {
+  const label =
+    tab.kind === "graph" ? tab.title : attachmentLabel(tab.attachment)
+  const Icon = tab.kind === "graph" ? NetworkIcon : FileTextIcon
+
   return (
     <div
       className={cn(
@@ -193,17 +189,17 @@ function DocumentTab({
         aria-selected={selected}
         aria-controls={panelId}
         tabIndex={selected ? 0 : -1}
-        title={attachment.name}
+        title={tab.kind === "graph" ? tab.title : tab.attachment.name}
         onClick={onSelect}
         className="flex min-w-0 items-center gap-1.5 rounded-md py-1 pr-1 pl-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
-        <FileTextIcon className="size-3.5 shrink-0" />
-        <span className="truncate">{attachmentLabel(attachment)}</span>
+        <Icon className="size-3.5 shrink-0" />
+        <span className="truncate">{label}</span>
       </button>
       <Button
         variant="ghost"
         size="icon-xs"
-        aria-label={`Close ${attachmentLabel(attachment)}`}
+        aria-label={`Close ${label}`}
         onClick={onClose}
         className={cn(
           "mr-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
@@ -223,8 +219,6 @@ interface OpenDocumentProps {
   /** Whether its tab is the one shown. */
   selected: boolean
   onRelink: () => void
-  onMissing: () => void
-  pageRequest?: PageRequest
 }
 
 function OpenDocument({
@@ -232,36 +226,27 @@ function OpenDocument({
   attachment,
   selected,
   onRelink,
-  onMissing,
-  pageRequest,
 }: OpenDocumentProps) {
-  const file = useQuery({
-    ...documentFileQueryOptions(attachment),
-    enabled: attachment.available,
-  })
+  const pageRequest = useReadingStore(selectPageRequest(chatId, attachment.id))
+  const pageRequestShown = useReadingStore((state) => state.pageRequestShown)
+  const file = useDocumentFile(chatId, attachment)
+  const rememberPosition = useRememberReadingPosition(chatId, attachment)
 
   const missing =
     !attachment.available ||
     (file.error instanceof DesktopFileError && file.error.code === "notFound")
-
-  const reportMissing = useEffectEvent(onMissing)
-
-  useEffect(() => {
-    if (missing && attachment.available) {
-      reportMissing()
-    }
-  }, [missing, attachment.available])
 
   if (file.data) {
     return (
       <PdfViewer
         file={file.data}
         goTo={pageRequest}
-        active={selected}
-        initialPosition={lastReadingPosition(attachment) ?? undefined}
-        onPositionChange={(position) =>
-          rememberReadingPosition(chatId, attachment, position)
+        onGoToShown={() =>
+          pageRequest && pageRequestShown(chatId, pageRequest.request)
         }
+        active={selected}
+        initialPosition={attachment.readingPosition ?? undefined}
+        onPositionChange={rememberPosition}
         className="flex-1"
       />
     )

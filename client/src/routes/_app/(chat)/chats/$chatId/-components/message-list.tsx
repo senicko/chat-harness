@@ -4,7 +4,9 @@ import { Markdown } from "@/components/markdown"
 import { Button } from "@/components/ui/button"
 import type { Message } from "@/features/chats/api"
 
+import { graphTabId } from "../-utils/graph-tabs"
 import { visibleParts } from "../-utils/reply-parts"
+import { useReadingLinks } from "./reading-links"
 import { ToolActivityRow } from "./tool-activity"
 import { Thoughts } from "./thoughts"
 
@@ -18,15 +20,12 @@ interface MessageListProps {
     disabled: boolean
     sendNow: () => void
   }
-  /** Receives links in replies that are not web addresses, such as citations. */
-  onAppLink?: (url: string) => void
 }
 
 export function MessageList({
   messages,
   pendingPrompt,
   queue,
-  onAppLink,
 }: MessageListProps) {
   const generating = messages.some((message) => message.status === "generating")
 
@@ -42,7 +41,7 @@ export function MessageList({
           {message.role === "user" ? (
             <UserMessage content={message.content} />
           ) : (
-            <AssistantMessage message={message} onAppLink={onAppLink} />
+            <AssistantMessage message={message} />
           )}
           {queue?.id === message.id && (
             <div className="mt-1 flex items-center justify-end gap-1 text-xs text-muted-foreground">
@@ -86,13 +85,9 @@ function UserMessage({ content }: { content: string }) {
 }
 
 /** Renders each reasoning segment, tool result and answer in generation order. */
-function AssistantMessage({
-  message,
-  onAppLink,
-}: {
-  message: Message
-  onAppLink?: (url: string) => void
-}) {
+function AssistantMessage({ message }: { message: Message }) {
+  const { openCitation } = useReadingLinks()
+
   const generating = message.status === "generating"
 
   const parts = visibleParts(message)
@@ -116,7 +111,11 @@ function AssistantMessage({
 
           case "tool": {
             return (
-              <ToolActivityRow key={index} {...part} onAppLink={onAppLink} />
+              <ToolActivityRow
+                key={index}
+                {...part}
+                graphTabId={graphTabId(message.id, part.id)}
+              />
             )
           }
 
@@ -125,7 +124,7 @@ function AssistantMessage({
               <Markdown
                 key={index}
                 markdown={part.text}
-                onAppLink={onAppLink}
+                onAppLink={openCitation}
               />
             )
           }
