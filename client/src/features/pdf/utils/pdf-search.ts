@@ -46,6 +46,70 @@ export function stepMatch(position: number, count: number, delta: number) {
 }
 
 /**
+ * The label beside the search field: a pending notice, the shown match out of the count,
+ * no results, or empty for a blank query.
+ */
+export function searchStatus({
+  pending,
+  query,
+  position,
+  count,
+}: {
+  pending: boolean
+  query: string
+  position?: number
+  count: number
+}) {
+  if (pending) {
+    return "Searching"
+  }
+
+  if (!query.trim()) {
+    return ""
+  }
+
+  if (position === undefined) {
+    return "No results"
+  }
+
+  return `${position + 1} / ${count}`
+}
+
+/** The parts of a keyboard event that shortcuts read. */
+export interface ShortcutKeys {
+  key: string
+  metaKey: boolean
+  ctrlKey: boolean
+  shiftKey: boolean
+}
+
+/**
+ * What a key press in the search field asks for. Enter and Command or Control with G show the next
+ * match, or the previous one with Shift. Escape closes the search and Command or Control with F
+ * focuses the field.
+ */
+export function searchShortcut(
+  event: ShortcutKeys
+): "next" | "previous" | "close" | "focus" | undefined {
+  const command = event.metaKey || event.ctrlKey
+  const key = event.key.toLowerCase()
+
+  if (event.key === "Enter" || (command && key === "g")) {
+    return event.shiftKey ? "previous" : "next"
+  }
+
+  if (event.key === "Escape") {
+    return "close"
+  }
+
+  if (command && key === "f") {
+    return "focus"
+  }
+
+  return undefined
+}
+
+/**
  * Ranges of the matches in a rendered text layer, read the way the page text is:
  * its text in order, with a newline for each line break.
  */

@@ -21,6 +21,7 @@ async function untilAborted<T>(
   cancel: () => void
 ) {
   signal.throwIfAborted()
+
   signal.addEventListener("abort", cancel, { once: true })
 
   try {
@@ -139,11 +140,11 @@ function pdfjsPage(page: PDFPageProxy): PdfPage {
 }
 
 export const pdfjsEngine: PdfEngine = {
-  async open(data) {
+  async open(file) {
     const pdfjs = await loadPdfjs()
 
     const task = pdfjs.getDocument({
-      data: new Uint8Array(await data.arrayBuffer()),
+      data: new Uint8Array(await file.arrayBuffer()),
     })
 
     let pdf: PDFDocumentProxy

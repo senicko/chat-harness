@@ -9,7 +9,7 @@ import {
   positionAt,
   zoomIn,
   zoomOut,
-} from "../src/routes/_app/(chat)/chats/$chatId/-utils/pdf-view.ts"
+} from "../src/features/pdf/utils/pdf-view.ts"
 
 test("zoom steps to the next preset and stops at the limits", () => {
   assert.equal(zoomIn(1), 1.1)

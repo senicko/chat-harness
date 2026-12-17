@@ -1,6 +1,4 @@
-import { Minimize2Icon } from "lucide-react"
-
-import { Button } from "@/components/ui/button"
+import { FloatingPanel } from "@/components/floating-panel"
 import type { PdfOutlineItem } from "@/integrations/pdf"
 import { cn } from "@/lib/utils"
 
@@ -22,34 +20,19 @@ export function PdfOutlineCard({
   className,
 }: PdfOutlineCardProps) {
   return (
-    <section
-      aria-label="Contents"
-      className={cn(
-        "flex w-72 flex-col overflow-hidden rounded-xl border bg-glass text-popover-foreground shadow-lg",
-        className
-      )}
+    <FloatingPanel
+      label="Contents"
+      closeLabel="Hide contents"
+      onClose={onClose}
+      className={className}
     >
-      <div className="flex shrink-0 items-center justify-between border-b bg-background py-1.5 pr-2 pl-4">
-        <h2 className="text-xs font-medium text-muted-foreground">Contents</h2>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Hide contents"
-          title="Hide contents"
-          onClick={onClose}
-        >
-          <Minimize2Icon />
-        </Button>
-      </div>
-      <div className="min-h-0 overflow-y-auto px-2 pt-1">
-        <OutlineList
-          items={items}
-          depth={0}
-          current={currentRows(items, activePage)}
-          onSelect={onSelect}
-        />
-      </div>
-    </section>
+      <OutlineList
+        items={items}
+        depth={0}
+        current={currentRows(items, activePage)}
+        onSelect={onSelect}
+      />
+    </FloatingPanel>
   )
 }
 

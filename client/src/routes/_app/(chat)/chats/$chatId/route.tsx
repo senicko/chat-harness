@@ -3,7 +3,6 @@ import { createFileRoute, notFound } from "@tanstack/react-router"
 
 import { RouteNotFound } from "@/components/route-not-found"
 import { Spinner } from "@/components/ui/spinner"
-import { canEmbed } from "@/features/attachments/api"
 import type { ChatId } from "@/features/chats/api"
 import {
   chatsQueryOptions,
@@ -15,23 +14,24 @@ import { SidecarError } from "@/integrations/sidecar"
 import { PageHeader } from "../../../-components/page-header"
 import { Composer } from "../../-components/composer"
 import { useInference } from "../../-hooks/use-inference"
-import { useReadingState } from "../../-hooks/use-reading-state"
+import { AttachmentsButton } from "./-components/attachments-button"
 import { AttachmentsCard } from "./-components/attachments-card"
 import { DocumentPane } from "./-components/document-pane"
 import { EmbedDialog } from "./-components/embed-dialog"
 import { JumpToLatest } from "./-components/jump-to-latest"
 import { MessageList } from "./-components/message-list"
+import { ReadingLinksProvider } from "./-components/reading-links"
 import { ReadingPanes } from "./-components/reading-panes"
 import { ReplaceDialog } from "./-components/replace-dialog"
 import { useAttachments } from "./-hooks/use-attachments"
 import { useChatComposer } from "./-hooks/use-chat-composer"
+import { useReadingPane } from "./-hooks/use-reading-pane"
 import { useReplyAction } from "./-hooks/use-reply-action"
 import { useReplyStream } from "./-hooks/use-reply-stream"
 import { useSendMessage } from "./-hooks/use-send-message"
 import { useStickToBottom } from "./-hooks/use-stick-to-bottom"
-import { citedAttachment, parseCitation } from "./-utils/citations"
 import { messageQueue } from "./-utils/message-queue"
-import { openDocuments } from "./-utils/open-documents"
+import { withStreamedReply } from "./-utils/reply-parts"
 
 export const Route = createFileRoute("/_app/(chat)/chats/$chatId")({
   loader: async ({ context: { queryClient }, params: { chatId } }) => {
@@ -53,7 +53,7 @@ export const Route = createFileRoute("/_app/(chat)/chats/$chatId")({
       ) {
         throw notFound()
       }
-      // Other failures are shown next to the composer.
+      // Other failures still render the chat.
     }
   },
   component: ChatPage,
@@ -95,7 +95,6 @@ function Conversation({ chatId }: { chatId: ChatId }) {
   const history = useQuery(messagesQueryOptions(chatId))
   const send = useSendMessage(chatId)
   const inference = useInference(chatId)
-  const reading = useReadingState(chatId)
   const attachments = useAttachments(chatId)
 
   const {
@@ -118,12 +117,8 @@ function Conversation({ chatId }: { chatId: ChatId }) {
     inference.selection?.revision
   )
 
-  const shownMessages =
-    reply && streamed
-      ? messages.map((message) =>
-          message.id === reply.id ? { ...message, ...streamed } : message
-        )
-      : messages
+  const shownMessages = withStreamedReply(messages, reply?.id, streamed)
+  const reading = useReadingPane(chatId, attachments, shownMessages)
 
   const composer = useChatComposer({
     chatId,
@@ -137,97 +132,82 @@ function Conversation({ chatId }: { chatId: ChatId }) {
     onSubmit: () => scrollToBottom(),
   })
 
-  const documents = openDocuments(reading.tabs, attachments.attachments)
-
-  const openCitation = (url: string) => {
-    const citation = parseCitation(url)
-    const attachment =
-      citation && citedAttachment(attachments.attachments, citation)
-
-    if (citation && attachment) {
-      reading.openDocument(attachment.id, citation.page)
-    }
-  }
-
-  const attachmentsError =
-    attachments.error ??
-    (reading.attachFailure ? new Error(reading.attachFailure) : null)
-
   return (
     <div className="relative flex min-h-0 flex-1">
-      <ReadingPanes
-        documentPane={
-          documents.active && (
-            <DocumentPane
-              chatId={chatId}
-              tabs={documents.open}
-              active={documents.active}
-              onActivate={reading.openDocument}
-              onClose={reading.closeDocument}
-              onRelink={attachments.startRelink}
-              onMissing={attachments.refresh}
-              pageRequest={reading.pageRequest}
-              className="flex-1 pt-12"
-            />
-          )
-        }
+      <ReadingLinksProvider
+        openCitation={reading.openCitation}
+        openGraph={reading.openGraph}
       >
-        <div
-          ref={scrollRef}
-          className="transcript-scroller @container min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+        <ReadingPanes
+          documentPane={
+            reading.documents.active && (
+              <DocumentPane
+                chatId={chatId}
+                tabs={reading.documents.open}
+                active={reading.documents.active}
+                onActivate={reading.showTab}
+                onClose={reading.closeTab}
+                onRelink={attachments.startRelink}
+                className="flex-1 pt-12"
+              />
+            )
+          }
         >
-          <div className="flex min-h-full flex-col">
-            <MessageList
-              messages={shownMessages}
-              pendingPrompt={pendingPrompt}
-              onAppLink={openCitation}
-              queue={
-                anchor && {
-                  id: anchor.id,
-                  count,
-                  disabled: composer.disabled,
-                  sendNow: () => replyAction.sendNow(anchor.id),
+          <div
+            ref={scrollRef}
+            className="transcript-scroller @container min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+          >
+            <div className="flex min-h-full flex-col">
+              <MessageList
+                messages={shownMessages}
+                pendingPrompt={pendingPrompt}
+                queue={
+                  anchor && {
+                    id: anchor.id,
+                    count,
+                    disabled: composer.disabled,
+                    sendNow: () => replyAction.sendNow(anchor.id),
+                  }
                 }
-              }
-            />
-            <div className="sticky bottom-0 z-10 mt-auto bg-[linear-gradient(to_bottom,transparent,var(--background)_2rem)] pt-2 pb-3">
-              {!atBottom && (
-                <JumpToLatest
-                  onJump={() => scrollToBottom({ animated: true })}
-                  className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2"
-                />
-              )}
-              <Composer controller={composer} />
+              />
+              <div className="sticky bottom-0 z-10 mt-auto bg-[linear-gradient(to_bottom,transparent,var(--background)_2rem)] pt-2 pb-3">
+                {!atBottom && (
+                  <JumpToLatest
+                    onJump={() => scrollToBottom({ animated: true })}
+                    className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2"
+                  />
+                )}
+                <Composer controller={composer} />
+              </div>
             </div>
           </div>
-        </div>
-        {(attachments.attachments.length > 0 || attachmentsError) && (
-          <AttachmentsCard
-            attachments={attachments.attachments}
-            activeId={documents.active?.id}
-            error={attachmentsError}
-            busy={attachments.busy}
-            collapsed={reading.cardCollapsed}
-            onCollapsedChange={reading.setCardCollapsed}
-            onOpen={reading.openDocument}
-            onRelink={attachments.startRelink}
-            onDetach={attachments.detach}
-            onEmbed={(id) => attachments.embed([id])}
-            onReveal={attachments.reveal}
-            className="absolute top-14 right-2 z-20 max-w-[calc(100%-1rem)]"
-          />
-        )}
-      </ReadingPanes>
+          {(attachments.attachments.length > 0 || reading.attachmentsError) &&
+            (reading.cardCollapsed ? (
+              <AttachmentsButton
+                count={attachments.attachments.length}
+                onExpand={() => reading.setCardCollapsed(false)}
+                className="absolute top-14 right-2 z-20 max-w-[calc(100%-1rem)]"
+              />
+            ) : (
+              <AttachmentsCard
+                attachments={attachments.attachments}
+                activeId={reading.documents.active?.id}
+                error={reading.attachmentsError}
+                busy={attachments.busy}
+                onCollapse={() => reading.setCardCollapsed(true)}
+                onOpen={reading.showTab}
+                onRelink={attachments.startRelink}
+                onDetach={attachments.detach}
+                onEmbed={(id) => attachments.embed([id])}
+                onReveal={attachments.reveal}
+                className="absolute top-14 right-2 z-20 max-w-[calc(100%-1rem)]"
+              />
+            ))}
+        </ReadingPanes>
+      </ReadingLinksProvider>
       <EmbedDialog
-        documents={attachments.attachments.filter(
-          (attachment) =>
-            reading.embedOffer.includes(attachment.id) && canEmbed(attachment)
-        )}
-        onEmbed={() => {
-          attachments.embed(reading.embedOffer)
-
-          reading.dismissEmbedOffer()
-        }}
+        documents={reading.embedDocuments}
+        onEmbed={reading.acceptEmbedOffer}
         onDismiss={reading.dismissEmbedOffer}
       />
       <ReplaceDialog
@@ -238,7 +218,7 @@ function Conversation({ chatId }: { chatId: ChatId }) {
       />
       <PageHeader
         title={title}
-        className="absolute inset-x-0 top-0 z-10 border-b bg-glass"
+        className="absolute inset-x-0 top-0 z-10 border-b bg-background"
       />
     </div>
   )

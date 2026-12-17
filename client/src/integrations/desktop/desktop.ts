@@ -12,7 +12,11 @@ export class DesktopFileError extends Error {
 export interface Desktop {
   /** Subscribes to New Chat in this window and returns the listener cleanup. */
   onNewChat(handler: () => void): Promise<() => void>
-  /** Opens app settings from the native menu. */
+  /** Calls the handler with whether this window is full screen, now and after every change, and returns the listener cleanup. */
+  onFullscreenChange(
+    handler: (fullscreen: boolean) => void
+  ): Promise<() => void>
+  /** Subscribes to Settings in the native menu and returns the listener cleanup. */
   onSettings(handler: () => void): Promise<() => void>
   /** Updates New Chat availability while this window has focus. */
   setNewChatEnabled(enabled: boolean): Promise<void>

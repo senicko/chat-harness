@@ -1,10 +1,12 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { useState } from "react"
 
 import type { PdfDocument, PdfPage } from "@/integrations/pdf"
 import { cn } from "@/lib/utils"
 
-import { useNearViewport } from "../-hooks/use-near-viewport"
-import { useSettledValue } from "../-hooks/use-settled-value"
+import { useNearViewport } from "../hooks/use-near-viewport"
+import { usePdfPage } from "../hooks/use-pdf-page"
+import { usePdfPageLayers } from "../hooks/use-pdf-page-layers"
+import { useSettledValue } from "../hooks/use-settled-value"
 
 const RENDER_SETTLE_MS = 120
 
@@ -33,34 +35,9 @@ export function PdfPageView({
   onTextLayer,
 }: PdfPageViewProps) {
   const [element, setElement] = useState<HTMLDivElement | null>(null)
-  const [page, setPage] = useState<PdfPage>()
   const near = useNearViewport(element, scrollRoot)
+  const page = usePdfPage(pdf, pageNumber, near)
   const settledWidth = useSettledValue(renderWidth, RENDER_SETTLE_MS)
-
-  useEffect(() => {
-    if (!near || page) {
-      return
-    }
-
-    let active = true
-
-    pdf.page(pageNumber).then(
-      (loaded) => {
-        if (active) {
-          setPage(loaded)
-        }
-      },
-      (error: unknown) => {
-        if (active) {
-          console.error(error)
-        }
-      }
-    )
-
-    return () => {
-      active = false
-    }
-  }, [near, page, pdf, pageNumber])
 
   const { width, height } = page ?? placeholderSize
 
@@ -90,13 +67,6 @@ export function PdfPageView({
   )
 }
 
-function release(canvas: Element | null | undefined) {
-  if (canvas instanceof HTMLCanvasElement) {
-    canvas.width = 0
-    canvas.height = 0
-  }
-}
-
 interface PdfPageLayersProps {
   page: PdfPage
   scale: number
@@ -111,60 +81,11 @@ function PdfPageLayers({
   inverted,
   onTextLayer,
 }: PdfPageLayersProps) {
-  const canvasHostRef = useRef<HTMLDivElement>(null)
-  const textHostRef = useRef<HTMLDivElement>(null)
-  const textReady = useEffectEvent(onTextLayer)
-
-  useEffect(() => {
-    const canvasHost = canvasHostRef.current
-    const textHost = textHostRef.current
-    if (!canvasHost || !textHost) {
-      return
-    }
-
-    const controller = new AbortController()
-    const options = { scale, signal: controller.signal }
-
-    const canvas = document.createElement("canvas")
-    const text = document.createElement("div")
-
-    canvas.className = "block size-full"
-
-    const ignoreAbort = (error: unknown) => {
-      if (!controller.signal.aborted) {
-        console.error(error)
-      }
-    }
-
-    page.render(canvas, options).then(() => {
-      const previous = canvasHost.firstElementChild
-
-      canvasHost.replaceChildren(canvas)
-      release(previous)
-    }, ignoreAbort)
-
-    page.renderText(text, options).then(() => {
-      textHost.replaceChildren(text)
-      textReady(text)
-    }, ignoreAbort)
-
-    return () => {
-      controller.abort()
-
-      if (canvas.parentElement !== canvasHost) {
-        release(canvas)
-      }
-    }
-  }, [page, scale])
-
-  useEffect(() => {
-    const canvasHost = canvasHostRef.current
-
-    return () => {
-      release(canvasHost?.firstElementChild)
-      textReady(null)
-    }
-  }, [])
+  const { canvasHostRef, textHostRef } = usePdfPageLayers(
+    page,
+    scale,
+    onTextLayer
+  )
 
   return (
     <>

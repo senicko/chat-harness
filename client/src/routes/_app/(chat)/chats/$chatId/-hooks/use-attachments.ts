@@ -7,16 +7,13 @@ import {
   relinkAttachment,
   type AttachmentId,
 } from "@/features/attachments/api"
-import {
-  attachmentKeys,
-  attachmentsQueryOptions,
-} from "@/features/attachments/queries"
+import { attachmentsQueryOptions } from "@/features/attachments/queries"
 import type { ChatId } from "@/features/chats/api"
 import { invalidateChanged } from "@/features/chats/changes"
 import { desktop } from "@/integrations/desktop"
 import { SidecarError } from "@/integrations/sidecar"
+import { useReadingStore } from "@/store/use-reading-store"
 
-import { openDocument } from "../../../-hooks/use-reading-state"
 import { attachPdfs } from "../../../-utils/attach-pdfs"
 
 interface Relink {
@@ -35,9 +32,6 @@ export function useAttachments(chatId: ChatId) {
   const list = useQuery(attachmentsQueryOptions(chatId))
   const [pendingReplace, setPendingReplace] = useState<Relink>()
 
-  const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: attachmentKeys.list(chatId) })
-
   const attach = useMutation({
     mutationFn: async () =>
       attachPdfs(chatId, await desktop.pickPdfs({ multiple: true })),
@@ -50,7 +44,7 @@ export function useAttachments(chatId: ChatId) {
     onSuccess: (attachment) => {
       setPendingReplace(undefined)
 
-      openDocument(chatId, attachment.id)
+      useReadingStore.getState().openDocument(chatId, attachment.id)
     },
     onError: (error, variables) => {
       if (error instanceof SidecarError && error.code === "mismatch") {
@@ -117,7 +111,6 @@ export function useAttachments(chatId: ChatId) {
     detach: (id: AttachmentId) => detach.mutate(id),
     reveal: (id: AttachmentId) => reveal.mutate(id),
     embed: (ids: AttachmentId[]) => embed.mutate(ids),
-    refresh,
     pendingReplace,
     confirmReplace: () => pendingReplace && relink.mutate(pendingReplace),
     dismissReplace: () => setPendingReplace(undefined),

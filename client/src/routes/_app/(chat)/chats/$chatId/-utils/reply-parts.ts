@@ -1,4 +1,4 @@
-import type { Message, MessagePart } from "@/features/chats/api"
+import type { Message, MessageId, MessagePart } from "@/features/chats/api"
 
 export type StreamedReply = Pick<Message, "parts" | "content" | "reasoning">
 
@@ -38,6 +38,21 @@ export function appendPart(
         ? parts.with(-1, { ...part, text: last.text + part.text })
         : [...parts, part],
   }
+}
+
+/** The messages with the streamed parts and text of a reply in place of its saved ones. */
+export function withStreamedReply(
+  messages: Message[],
+  replyId: MessageId | undefined,
+  streamed: StreamedReply | undefined
+) {
+  if (!replyId || !streamed) {
+    return messages
+  }
+
+  return messages.map((message) =>
+    message.id === replyId ? { ...message, ...streamed } : message
+  )
 }
 
 /** Reconstructs older replies from their reasoning and answer when an ordered timeline is absent. */

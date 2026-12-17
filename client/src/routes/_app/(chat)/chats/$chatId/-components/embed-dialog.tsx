@@ -1,13 +1,4 @@
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
+import { ConfirmDialog } from "@/components/confirm-dialog"
 import { attachmentLabel, type Attachment } from "@/features/attachments/api"
 
 interface EmbedDialogProps {
@@ -29,28 +20,20 @@ export function EmbedDialog({
       : `these ${documents.length} documents`
 
   return (
-    <AlertDialog
+    <ConfirmDialog
       open={documents.length > 0}
-      onOpenChange={(open) => {
-        if (!open) {
-          onDismiss()
-        }
-      }}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Embed for search?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Embedding lets the assistant search {subject} and cite pages. It
-            runs on this Mac and downloads a 310 MB search model the first time.
-            You can embed later from the Documents list.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Not now</AlertDialogCancel>
-          <AlertDialogAction onClick={onEmbed}>Embed</AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      title="Embed for search?"
+      description={
+        <>
+          Embedding lets the assistant search {subject} and cite pages. It runs
+          on this Mac and downloads a 310 MB search model the first time. You
+          can embed later from the Documents list.
+        </>
+      }
+      confirmLabel="Embed"
+      cancelLabel="Not now"
+      onConfirm={onEmbed}
+      onDismiss={onDismiss}
+    />
   )
 }

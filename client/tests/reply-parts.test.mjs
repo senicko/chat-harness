@@ -5,6 +5,7 @@ import {
   appendPart,
   emptyReply,
   visibleParts,
+  withStreamedReply,
 } from "../src/routes/_app/(chat)/chats/$chatId/-utils/reply-parts.ts"
 
 const running = {
@@ -59,5 +60,20 @@ test("old messages render their reasoning followed by their answer", () => {
   assert.deepEqual(visibleParts(message), [
     { type: "reasoning", text: "one" },
     { type: "text", text: "two" },
+  ])
+})
+
+test("a streamed reply replaces the saved parts of its message only", () => {
+  const messages = [
+    { id: "m1", content: "hi", reasoning: "", parts: [] },
+    { id: "m2", content: "", reasoning: "", parts: [] },
+  ]
+  const streamed = appendPart(emptyReply, { type: "text", text: "Hello" })
+
+  assert.equal(withStreamedReply(messages, "m2", undefined), messages)
+  assert.equal(withStreamedReply(messages, undefined, streamed), messages)
+  assert.deepEqual(withStreamedReply(messages, "m2", streamed), [
+    messages[0],
+    { ...messages[1], ...streamed },
   ])
 })

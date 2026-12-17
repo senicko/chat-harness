@@ -20,6 +20,17 @@ export const tauriDesktop: Desktop = {
   onSettings: (handler) =>
     getCurrentWebviewWindow().listen("open-settings", handler),
   onNewChat: (handler) => getCurrentWebviewWindow().listen("new-chat", handler),
+  onFullscreenChange: async (handler) => {
+    const current = getCurrentWebviewWindow()
+    const update = async () => handler(await current.isFullscreen())
+    const unlisten = await current.onResized(() => {
+      update().catch(console.error)
+    })
+
+    await update()
+
+    return unlisten
+  },
   setNewChatEnabled: (enabled) => invoke("set_new_chat_enabled", { enabled }),
   setTheme: (theme) => setTheme(theme),
   openUrl: (url) => openUrl(url),

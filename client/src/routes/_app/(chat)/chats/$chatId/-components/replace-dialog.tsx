@@ -1,13 +1,4 @@
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
+import { ConfirmDialog } from "@/components/confirm-dialog"
 import { fileName } from "@/lib/file-name"
 
 interface ReplaceDialogProps {
@@ -28,29 +19,19 @@ export function ReplaceDialog({
   const name = path && fileName(path)
 
   return (
-    <AlertDialog
+    <ConfirmDialog
       open={path !== undefined}
-      onOpenChange={(open) => {
-        if (!open) {
-          onDismiss()
-        }
-      }}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Use a different file?</AlertDialogTitle>
-          <AlertDialogDescription>
-            {name} does not match the attached PDF. It may be another version of
-            the document.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction disabled={busy} onClick={onConfirm}>
-            Use this file
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      title="Use a different file?"
+      description={
+        <>
+          {name} does not match the attached PDF. It may be another version of
+          the document.
+        </>
+      }
+      confirmLabel="Use this file"
+      confirmDisabled={busy}
+      onConfirm={onConfirm}
+      onDismiss={onDismiss}
+    />
   )
 }

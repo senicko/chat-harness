@@ -17,6 +17,13 @@ export const DEFAULT_PDF_VIEW: PdfView = {
 export const MIN_ZOOM = 0.5
 export const MAX_ZOOM = 4
 
+/** Space between the column of pages and the edges of its scroll container, in CSS pixels. */
+export const COLUMN_PADDING = 16
+
+const MAX_PAGE_WIDTH = 960
+const MAX_SPREAD_WIDTH = 1600
+const PAGE_GAP = 16
+
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4]
 
 const EPSILON = 0.001
@@ -33,6 +40,35 @@ export function zoomIn(zoom: number) {
 /** The next preset zoom below the current one. */
 export function zoomOut(zoom: number) {
   return ZOOM_STEPS.findLast((step) => step < zoom - EPSILON) ?? MIN_ZOOM
+}
+
+/**
+ * Width of a page in CSS pixels for the room the pages have. At a zoom of 1 a page, or the two
+ * pages of a spread with the gap between them, fills the room up to a maximum.
+ */
+export function pageWidth(available: number, view: PdfView) {
+  return view.spread
+    ? ((Math.min(available, MAX_SPREAD_WIDTH) - PAGE_GAP) / 2) * view.zoom
+    : Math.min(available, MAX_PAGE_WIDTH) * view.zoom
+}
+
+/** Index of the row that holds a page. Pages are numbered from 1. */
+export function rowOf(pageNumber: number, spread: boolean) {
+  return spread ? Math.floor((pageNumber - 1) / 2) : pageNumber - 1
+}
+
+/** Scrolls to the top of the row that holds a page. Does nothing while the scroller or the row is missing. */
+export function scrollToPage(
+  scroller: HTMLElement | null,
+  column: HTMLElement | null,
+  pageNumber: number,
+  spread: boolean
+) {
+  const row = column?.children[rowOf(pageNumber, spread)]
+
+  if (scroller && row instanceof HTMLElement) {
+    scroller.scrollTo({ top: row.offsetTop - COLUMN_PADDING })
+  }
 }
 
 /** Page numbers grouped into rows of one, or of two in a spread. */
