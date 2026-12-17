@@ -1,8 +1,6 @@
 import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
-  ChevronLeftIcon,
-  ChevronRightIcon,
   DownloadIcon,
   PauseIcon,
   PlayIcon,
@@ -23,18 +21,7 @@ import {
   SectionItemTitle,
   SectionTitle,
 } from "@/components/section"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { FieldError } from "@/components/ui/field"
 import {
   Select,
   SelectContent,
@@ -42,22 +29,25 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
 import { invalidateChanged } from "@/features/chats/changes"
 import {
   installModel,
   pauseModel,
-  setModelAvailable,
   uninstallModel,
   type LibraryItem,
 } from "@/features/inference/api"
-import { modelLabel } from "@/features/inference/models"
 import { formatBytes } from "@/lib/format-bytes"
 import { formatWholePercent, wholePercent } from "@/lib/format-percent"
-import { paginate } from "@/lib/paginate"
 import { cn } from "@/lib/utils"
 
-const pageSize = 5
+import {
+  MODELS_PER_PAGE,
+  useModelFilter,
+  type ModelFilter,
+} from "../-hooks/use-model-filter"
+import { ContextSize } from "./context-size"
+import { LocalModelsPager } from "./local-models-pager"
+import { UninstallModelDialog } from "./uninstall-model-dialog"
 
 const DOWNLOAD_METHODS = {
   start: "installModel",
@@ -65,9 +55,13 @@ const DOWNLOAD_METHODS = {
   cancel: "uninstallModel",
 } as const
 
-type Filter = "all" | "downloaded" | "missing"
+const DOWNLOAD_ACTIONS = {
+  start: installModel,
+  pause: pauseModel,
+  cancel: uninstallModel,
+} as const
 
-const filters: { value: Filter; label: string }[] = [
+const filters: { value: ModelFilter; label: string }[] = [
   { value: "all", label: "All models" },
   { value: "downloaded", label: "Downloaded" },
   { value: "missing", label: "Not downloaded" },
@@ -75,36 +69,16 @@ const filters: { value: Filter; label: string }[] = [
 
 /** Searchable, filterable and paged list of the models that run on this Mac. */
 export function LocalModels({ models }: { models: LibraryItem[] }) {
-  const client = useQueryClient()
-
-  const [query, setQuery] = useState("")
-  const [filter, setFilter] = useState<Filter>("all")
-  const [page, setPage] = useState(1)
   const [removing, setRemoving] = useState<LibraryItem>()
-
-  const uninstall = useMutation({
-    mutationFn: uninstallModel,
-    onSettled: () => invalidateChanged(client, "uninstallModel"),
-  })
-
-  const search = query.trim().toLowerCase()
-
-  const matches = models.filter(
-    (item) =>
-      (filter === "all" ||
-        (item.status.state === "ready") === (filter === "downloaded")) &&
-      modelLabel(item).toLowerCase().includes(search)
-  )
-
-  const shown = paginate(matches, page, pageSize)
+  const { query, setQuery, filter, setFilter, setPage, matches, shown } =
+    useModelFilter(models)
 
   return (
     <Section>
       <SectionHeader>
-        <SectionTitle>Models</SectionTitle>
+        <SectionTitle>Local models</SectionTitle>
         <SectionDescription>
-          Models download once and run locally with llama.cpp. Switch on the
-          ones the model picker should offer.
+          Models download once and run on this Mac with llama.cpp.
         </SectionDescription>
       </SectionHeader>
       <SectionContent>
@@ -113,18 +87,14 @@ export function LocalModels({ models }: { models: LibraryItem[] }) {
             aria-label="Search models"
             placeholder="Search models"
             value={query}
-            onChange={(event) => {
-              setQuery(event.target.value)
-              setPage(1)
-            }}
+            onChange={(event) => setQuery(event.target.value)}
             className="flex-1"
           />
           <Select
             value={filter}
-            onValueChange={(value: Filter | null) => {
+            onValueChange={(value: ModelFilter | null) => {
               if (value) {
                 setFilter(value)
-                setPage(1)
               }
             }}
           >
@@ -153,81 +123,32 @@ export function LocalModels({ models }: { models: LibraryItem[] }) {
             />
           ))
         )}
-        {shown.pages > 1 &&
-          Array.from({ length: pageSize - shown.items.length }, (_, index) => (
-            <SectionItem key={index} aria-hidden className="invisible">
-              <SectionItemText>
-                <SectionItemTitle>&nbsp;</SectionItemTitle>
-                <SectionItemDescription>&nbsp;</SectionItemDescription>
-              </SectionItemText>
-            </SectionItem>
-          ))}
-        {shown.pages > 1 && (
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs text-muted-foreground">
-              {shown.first}–{shown.last} of {matches.length}
-            </span>
-            <div className="flex gap-1">
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label="Previous page"
-                disabled={shown.page === 1}
-                onClick={() => setPage(shown.page - 1)}
-              >
-                <ChevronLeftIcon />
-              </Button>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label="Next page"
-                disabled={shown.page === shown.pages}
-                onClick={() => setPage(shown.page + 1)}
-              >
-                <ChevronRightIcon />
-              </Button>
-            </div>
-          </div>
-        )}
-        <FieldError>{uninstall.error?.message}</FieldError>
+        <LocalModelsPager
+          shown={shown}
+          total={matches.length}
+          pageSize={MODELS_PER_PAGE}
+          onPageChange={setPage}
+        />
+        <UninstallModelDialog
+          removing={removing}
+          onClose={() => setRemoving(undefined)}
+        />
+        <ContextSize />
       </SectionContent>
-      <AlertDialog
-        open={!!removing}
-        onOpenChange={(open) => {
-          if (!open) {
-            setRemoving(undefined)
-          }
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              Delete {removing && modelLabel(removing)}?
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              This frees {formatBytes(removing?.size ?? 0)} on this Mac. Chats
-              that use it can’t reply until you download it again.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                if (removing) {
-                  uninstall.mutate(removing.model)
-                }
-
-                setRemoving(undefined)
-              }}
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </Section>
   )
+}
+
+function downloadDescription(status: LibraryItem["status"], size: string) {
+  if (status.state === "downloading") {
+    return `Downloading ${formatWholePercent(status.received, status.total)} of ${size}`
+  }
+
+  if (status.state === "paused") {
+    return `Paused at ${formatWholePercent(status.received, status.total)} of ${size}`
+  }
+
+  return size
 }
 
 function LocalModel({
@@ -242,20 +163,10 @@ function LocalModel({
   const { status, model } = item
 
   const download = useMutation({
-    mutationFn: (action: "start" | "pause" | "cancel") =>
-      action === "start"
-        ? installModel(model)
-        : action === "pause"
-          ? pauseModel(model)
-          : uninstallModel(model),
+    mutationFn: (action: keyof typeof DOWNLOAD_ACTIONS) =>
+      DOWNLOAD_ACTIONS[action](model),
     onSettled: (_data, _error, action) =>
       invalidateChanged(client, DOWNLOAD_METHODS[action]),
-  })
-
-  const offer = useMutation({
-    mutationFn: (available: boolean) =>
-      setModelAvailable(item.revision, available),
-    onSettled: () => invalidateChanged(client, "setModelAvailable"),
   })
 
   const size = formatBytes(item.size ?? 0)
@@ -265,42 +176,28 @@ function LocalModel({
 
   const percent = transferring ? wholePercent(status.received, status.total) : 0
 
-  const failure = download.error?.message ?? offer.error?.message
+  const failure = download.error?.message
 
-  const description =
-    status.state === "downloading"
-      ? `Downloading ${formatWholePercent(status.received, status.total)} of ${size}`
-      : status.state === "paused"
-        ? `Paused at ${formatWholePercent(status.received, status.total)} of ${size}`
-        : size
+  const description = downloadDescription(status, size)
 
   return (
     <SectionItem>
       <SectionItemText>
-        <SectionItemTitle>{modelLabel(item)}</SectionItemTitle>
+        <SectionItemTitle>{item.model}</SectionItemTitle>
         <SectionItemDescription className={cn(failure && "text-destructive")}>
           {failure ?? description}
         </SectionItemDescription>
       </SectionItemText>
       {status.state === "ready" ? (
-        <>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={"Delete " + model}
-            title="Delete"
-            onClick={onUninstall}
-          >
-            <Trash2Icon />
-          </Button>
-          <Switch
-            aria-label={"Offer " + model + " in the model picker"}
-            title="Offer in the model picker"
-            checked={item.available}
-            disabled={offer.isPending}
-            onCheckedChange={(available) => offer.mutate(available)}
-          />
-        </>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label={"Delete " + model}
+          title="Delete"
+          onClick={onUninstall}
+        >
+          <Trash2Icon />
+        </Button>
       ) : transferring ? (
         <div className="flex items-center gap-2">
           <ProgressRing

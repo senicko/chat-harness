@@ -20,7 +20,7 @@ use engine::{
     infrastructure::{
         events::MemoryEventLog,
         files::{LocalFiles, PdfReader},
-        inference::{ChatCompletionsClient, Keychain, LlamaServer},
+        inference::{Keychain, LlamaServer, RemoteClient},
         persistence::SqliteStore,
     },
     tools::{GetTimeTool, LookUpEntityTool, SearchDocumentsTool},
@@ -73,6 +73,7 @@ async fn desktop(data: &Path) -> anyhow::Result<()> {
         result = ipc::serve(services) => result,
         signal = termination() => {
             tracing::info!("stopping on {}", signal?);
+
             Ok(())
         }
     }
@@ -132,7 +133,7 @@ async fn wire(store: Arc<SqliteStore>, local: Arc<LlamaServer>) -> anyhow::Resul
             store.clone(),
             Arc::new(Keychain),
             local.clone(),
-            Arc::new(ChatCompletionsClient(client)),
+            Arc::new(RemoteClient(client)),
         )
         .await?,
     );

@@ -22,3 +22,8 @@ export function truncateWithEllipsis(text: string, maxLength: number): string {
     .join("")
     .trimEnd()}…`
 }
+
+/** Writes a count before a noun, adding an s to the noun unless the count is one. */
+export function formatCount(count: number, noun: string): string {
+  return `${count} ${count === 1 ? noun : `${noun}s`}`
+}

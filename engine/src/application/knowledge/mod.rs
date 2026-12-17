@@ -1,5 +1,5 @@
 pub mod chunker;
-pub mod extraction;
+mod extraction;
 pub mod indexing;
 pub mod search;
 
@@ -93,6 +93,8 @@ impl AttachmentService {
         }
     }
 
+    /// Lists the attachments of a chat with whether each file still exists, its index state and
+    /// where it was last read. Fails with ChatNotFound.
     pub async fn list(&self, chat_id: ChatId) -> Result<Vec<ListedAttachment>, AttachmentError> {
         self.ensure_chat_exists(chat_id).await?;
 
@@ -174,6 +176,8 @@ impl AttachmentService {
         self.listed(attachment).await
     }
 
+    /// Removes an attachment from a chat and forgets its document once no chat attaches it. Fails
+    /// with ChatNotFound or AttachmentNotFound.
     pub async fn detach(&self, chat_id: ChatId, id: AttachmentId) -> Result<(), AttachmentError> {
         self.ensure_chat_exists(chat_id).await?;
 
@@ -241,6 +245,7 @@ impl AttachmentService {
     async fn title(&self, path: &std::path::Path) -> Option<String> {
         self.reader.title(path).await.unwrap_or_else(|error| {
             tracing::debug!("could not read the PDF title: {error:#}");
+
             None
         })
     }

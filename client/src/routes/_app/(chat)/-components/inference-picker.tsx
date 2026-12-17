@@ -1,50 +1,23 @@
-import { useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { ChevronDownIcon, Settings2Icon } from "lucide-react"
 
-import {
-  AlertDialog,
-  AlertDialogContent,
-  AlertDialogTitle,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogCancel,
-  AlertDialogAction,
-} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { invalidateChanged } from "@/features/chats/changes"
-import {
-  setThinking,
-  type Selection,
-  type Thinking,
-} from "@/features/inference/api"
-import { modelLabel, sourceLabel } from "@/features/inference/models"
-import {
-  inferenceKeys,
-  thinkingQueryOptions,
-} from "@/features/inference/queries"
+import type { Selection } from "@/features/inference/api"
+import { pickerShortList } from "@/features/inference/models"
 
-const LEVELS: { value: Thinking; label: string }[] = [
-  { value: "auto", label: "Auto" },
-  { value: "off", label: "Off" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-]
+import { useModelSwitch } from "../-hooks/use-model-switch"
+import { useThinking } from "../-hooks/use-thinking"
+import { ModelMenuGroup } from "./model-menu-group"
+import { ReasoningMenuGroup } from "./reasoning-menu-group"
+import { SwitchServerDialog } from "./switch-server-dialog"
 
-interface ModelChange {
+export interface ModelChange {
   item: Selection
   /** Revision of the model being replaced. */
   expected: string
@@ -55,8 +28,10 @@ export interface InferencePickerProps {
   selection?: Selection
   /** The saved model. Nothing renders until it is known. */
   current?: Selection
-  /** Models offered in the picker. */
+  /** Every model the chat can switch to, listed under More models. */
   models: Selection[]
+  /** Models listed before More models. */
+  pinned: Selection[]
   onChange: (change: ModelChange) => void
   changing: boolean
   disabled: boolean
@@ -67,48 +42,30 @@ export interface InferencePickerProps {
 }
 
 /** Model and reasoning picker under the composer, or a link to set up models when none are available. */
-export function InferencePicker({
+export function InferencePicker({ current, ...props }: InferencePickerProps) {
+  if (!current) {
+    return null
+  }
+
+  return <ModelPicker current={current} {...props} />
+}
+
+function ModelPicker({
   selection,
   current,
   models,
+  pinned,
   onChange,
   changing,
   disabled,
   existing,
   queued,
-}: InferencePickerProps) {
-  const client = useQueryClient()
-  const thinking = useQuery(thinkingQueryOptions())
-  const [open, setOpen] = useState(false)
-  const [confirm, setConfirm] = useState<ModelChange>()
+}: InferencePickerProps & { current: Selection }) {
+  const thinking = useThinking()
+  const { open, setOpen, pendingChange, select, confirm, dismiss } =
+    useModelSwitch({ models, selection, current, changing, existing, onChange })
 
-  const changeThinking = useMutation({
-    mutationFn: setThinking,
-    onMutate: (next) => client.setQueryData(inferenceKeys.thinking, next),
-    onSettled: () => invalidateChanged(client, "setThinking"),
-  })
-
-  const level = LEVELS.find((item) => item.value === thinking.data)
-
-  if (!current) {
-    return null
-  }
-
-  function select(id: string | null) {
-    const item = models.find((entry) => entry.revision === id)
-    if (!item || !current || item.revision === selection?.revision) {
-      return
-    }
-
-    const request = { item, expected: current.revision }
-
-    if (existing && item.endpoint && item.endpoint !== current.endpoint) {
-      setOpen(false)
-      setConfirm(request)
-    } else {
-      onChange(request)
-    }
-  }
+  const shortList = pickerShortList(pinned, selection)
 
   return (
     <div className="flex min-h-7 justify-end">
@@ -138,11 +95,11 @@ export function InferencePicker({
             }
           >
             <span className="min-w-0 truncate">
-              {selection ? modelLabel(selection) : "Choose model"}
+              {selection ? selection.model : "Choose model"}
             </span>
-            {level && (
+            {thinking.level && (
               <span className="shrink-0 text-muted-foreground">
-                {level.label}
+                {thinking.level.label}
               </span>
             )}
             <ChevronDownIcon className="text-muted-foreground" />
@@ -150,94 +107,34 @@ export function InferencePicker({
           <DropdownMenuContent
             align="end"
             side="top"
-            className="w-max max-w-[min(22rem,85vw)] min-w-48"
+            className="w-max max-w-[min(28rem,85vw)] min-w-48"
           >
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Model</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={selection?.revision ?? ""}
-                onValueChange={select}
-                disabled={changing}
-              >
-                {models.map((item) => (
-                  <DropdownMenuRadioItem
-                    key={item.revision}
-                    value={item.revision}
-                    title={item.endpoint || item.model}
-                  >
-                    <span className="min-w-0 truncate">{modelLabel(item)}</span>
-                    {item.endpoint && (
-                      <span className="ml-auto max-w-[50%] shrink-0 truncate text-xs text-muted-foreground">
-                        {sourceLabel(item)}
-                      </span>
-                    )}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuGroup>
-            {level && (
+            <ModelMenuGroup
+              selection={selection}
+              shortList={shortList}
+              models={models}
+              onSelect={select}
+            />
+            {(thinking.level || thinking.error) && (
               <>
                 <DropdownMenuSeparator />
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel>Reasoning</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup
-                    value={level.value}
-                    onValueChange={(value: Thinking) => {
-                      if (value !== level.value) {
-                        changeThinking.mutate(value)
-                      }
-                    }}
-                  >
-                    {LEVELS.map((item) => (
-                      <DropdownMenuRadioItem
-                        key={item.value}
-                        value={item.value}
-                      >
-                        {item.label}
-                      </DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuGroup>
+                <ReasoningMenuGroup
+                  value={thinking.level?.value}
+                  levels={thinking.levels}
+                  onChange={thinking.change}
+                  error={thinking.error}
+                />
               </>
             )}
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-      <AlertDialog
-        open={!!confirm}
-        onOpenChange={(open) => {
-          if (!open) {
-            setConfirm(undefined)
-          }
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              Switch to {confirm && modelLabel(confirm.item)}?
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              Your next message will send this chat’s completed history
-              {queued ? " and paused messages" : ""} to{" "}
-              {confirm && sourceLabel(confirm.item)}.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                if (confirm) {
-                  onChange(confirm)
-
-                  setConfirm(undefined)
-                }
-              }}
-            >
-              Switch model
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <SwitchServerDialog
+        item={pendingChange?.item}
+        queued={queued}
+        onConfirm={confirm}
+        onDismiss={dismiss}
+      />
     </div>
   )
 }

@@ -5,7 +5,11 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
-    application::{inference::LibraryItem, knowledge::ListedAttachment},
+    application::{
+        chat::ChatError,
+        inference::{InferenceError, LibraryItem},
+        knowledge::{AttachmentError, ListedAttachment},
+    },
     domain::{
         chat::event_log::{EntryId, MessageEvent},
         chat::{
@@ -13,7 +17,9 @@ use crate::{
             MessageStatus, Role, SendNow, StopRequest, Submission, ToolActivity, ToolStatus,
         },
         inference::llm::Thinking,
-        inference::{ModelStatus, Provider, Selection},
+        inference::{
+            Connection, ContextSize, ModelStatus, Provider, Selection, UnsupportedContextSize,
+        },
         knowledge::indexing::{DocumentIndex, IndexState},
         knowledge::{AttachmentId, DocumentId},
     },
@@ -86,6 +92,57 @@ pub(super) enum ErrorCode {
     Mismatch,
     Oversize,
     Internal,
+}
+
+/// Chooses the error code and the message shown to the user. Errors the user cannot act on are
+/// internal and keep their details out of the message.
+pub(super) fn classify(error: &anyhow::Error) -> (ErrorCode, String) {
+    if let Some(chat) = error.downcast_ref::<ChatError>() {
+        let code = match chat {
+            ChatError::Unexpected(_) => return internal(),
+            ChatError::RequestConflict
+            | ChatError::ChatBusy(_)
+            | ChatError::SelectionConflict(_) => ErrorCode::Conflict,
+            ChatError::ChatNotFound(_) | ChatError::MessageNotFound(_) => ErrorCode::NotFound,
+        };
+
+        return (code, chat.to_string());
+    }
+
+    if let Some(attachment) = error.downcast_ref::<AttachmentError>() {
+        let code = match attachment {
+            AttachmentError::Unexpected(inner) => return classify(inner),
+            AttachmentError::InvalidPath
+            | AttachmentError::NotPdf
+            | AttachmentError::InvalidReadingPosition => ErrorCode::Invalid,
+            AttachmentError::ContentMismatch => ErrorCode::Mismatch,
+            AttachmentError::ChatNotFound(_)
+            | AttachmentError::AttachmentNotFound(_)
+            | AttachmentError::FileNotFound(_) => ErrorCode::NotFound,
+        };
+
+        return (code, attachment.to_string());
+    }
+
+    if let Some(inference) = error.downcast_ref::<InferenceError>() {
+        let code = match inference {
+            InferenceError::Unexpected(_) => return internal(),
+            InferenceError::Invalid(_) => ErrorCode::Invalid,
+            InferenceError::Conflict(_) => ErrorCode::Conflict,
+        };
+
+        return (code, inference.to_string());
+    }
+
+    internal()
+}
+
+/// The code and message of an error the user cannot act on.
+fn internal() -> (ErrorCode, String) {
+    (
+        ErrorCode::Internal,
+        "Could not complete the request.".into(),
+    )
 }
 
 #[derive(Serialize)]
@@ -292,6 +349,9 @@ pub(super) struct SelectionDto {
 pub(super) enum ProviderDto {
     Custom,
     Local,
+    #[serde(rename = "openai")]
+    OpenAi,
+    Anthropic,
 }
 
 impl From<Provider> for ProviderDto {
@@ -299,6 +359,8 @@ impl From<Provider> for ProviderDto {
         match provider {
             Provider::Custom => Self::Custom,
             Provider::Local => Self::Local,
+            Provider::OpenAi => Self::OpenAi,
+            Provider::Anthropic => Self::Anthropic,
         }
     }
 }
@@ -308,6 +370,8 @@ impl From<ProviderDto> for Provider {
         match provider {
             ProviderDto::Custom => Self::Custom,
             ProviderDto::Local => Self::Local,
+            ProviderDto::OpenAi => Self::OpenAi,
+            ProviderDto::Anthropic => Self::Anthropic,
         }
     }
 }
@@ -346,6 +410,31 @@ impl From<ThinkingDto> for Thinking {
     }
 }
 
+/// A context size in tokens, or null for Auto. Requests with a size that cannot be chosen are
+/// invalid.
+#[derive(Deserialize)]
+#[serde(try_from = "Option<u32>")]
+pub(super) struct ContextTokens(pub ContextSize);
+
+impl TryFrom<Option<u32>> for ContextTokens {
+    type Error = UnsupportedContextSize;
+
+    fn try_from(tokens: Option<u32>) -> Result<Self, Self::Error> {
+        ContextSize::try_from(tokens).map(Self)
+    }
+}
+
+/// A context size in tokens, or null for Auto.
+#[derive(Serialize)]
+#[serde(transparent)]
+pub(super) struct ContextSizeDto(Option<u32>);
+
+impl From<ContextSize> for ContextSizeDto {
+    fn from(size: ContextSize) -> Self {
+        Self(size.tokens())
+    }
+}
+
 impl From<Selection> for SelectionDto {
     fn from(selection: Selection) -> Self {
         Self {
@@ -359,12 +448,14 @@ impl From<Selection> for SelectionDto {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct LibraryItemDto {
     #[serde(flatten)]
     selection: SelectionDto,
     status: ModelStatusDto,
     size: Option<u64>,
-    available: bool,
+    pinned: bool,
+    connection_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -391,7 +482,28 @@ impl From<LibraryItem> for LibraryItemDto {
             selection: item.selection.into(),
             status,
             size: item.size,
-            available: item.listed,
+            pinned: item.pinned,
+            connection_id: item.connection,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ConnectionDto {
+    id: Uuid,
+    provider: ProviderDto,
+    endpoint: String,
+    has_key: bool,
+}
+
+impl From<Connection> for ConnectionDto {
+    fn from(connection: Connection) -> Self {
+        Self {
+            id: connection.id,
+            provider: connection.provider.into(),
+            endpoint: connection.endpoint,
+            has_key: connection.credential.is_some(),
         }
     }
 }
@@ -503,6 +615,14 @@ impl From<ListedAttachment> for AttachmentDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{application::inference::InvalidSetting, domain::inference::SelectionConflict};
+
+    const PROVIDERS: [(Provider, &str); 4] = [
+        (Provider::Custom, "custom"),
+        (Provider::Local, "local"),
+        (Provider::OpenAi, "openai"),
+        (Provider::Anthropic, "anthropic"),
+    ];
 
     fn selection(provider: Provider) -> Selection {
         Selection {
@@ -514,9 +634,13 @@ mod tests {
         }
     }
 
+    fn code(error: impl Into<anyhow::Error>) -> ErrorCode {
+        classify(&error.into()).0
+    }
+
     #[test]
     fn selections_keep_their_wire_shape() {
-        for (provider, name) in [(Provider::Custom, "custom"), (Provider::Local, "local")] {
+        for (provider, name) in PROVIDERS {
             assert_eq!(
                 json!(SelectionDto::from(selection(provider))),
                 json!({
@@ -543,7 +667,7 @@ mod tests {
             );
         }
 
-        for (provider, name) in [(Provider::Custom, "custom"), (Provider::Local, "local")] {
+        for (provider, name) in PROVIDERS {
             assert_eq!(
                 Provider::from(serde_json::from_value::<ProviderDto>(json!(name)).unwrap()),
                 provider
@@ -606,14 +730,16 @@ mod tests {
                 total: 2,
             },
             size: None,
-            listed: false,
+            pinned: false,
+            connection: Some(Uuid::nil()),
         };
 
         assert_eq!(
             json!(LibraryItemDto::from(item)),
             json!({
                 "revision": Uuid::nil(), "provider": "local", "endpoint": "https://example.invalid/v1",
-                "model": "m", "hasKey": true, "size": null, "available": false,
+                "model": "m", "hasKey": true, "size": null, "pinned": false,
+                "connectionId": Uuid::nil(),
                 "status": {"state": "downloading", "received": 1, "total": 2}
             })
         );
@@ -628,7 +754,8 @@ mod tests {
                 total: 4,
             },
             size: None,
-            listed: false,
+            pinned: true,
+            connection: None,
         };
 
         assert_eq!(
@@ -703,6 +830,63 @@ mod tests {
         assert_eq!(
             json!(IndexDto::from(index)),
             json!({"state": "none", "searchable": false})
+        );
+    }
+
+    #[test]
+    fn errors_map_to_their_wire_codes() {
+        let id = Uuid::nil();
+
+        assert_eq!(code(ChatError::ChatNotFound(id)), ErrorCode::NotFound);
+        assert_eq!(code(ChatError::MessageNotFound(id)), ErrorCode::NotFound);
+        assert_eq!(code(ChatError::ChatBusy(id)), ErrorCode::Conflict);
+        assert_eq!(code(ChatError::RequestConflict), ErrorCode::Conflict);
+        assert_eq!(code(AttachmentError::NotPdf), ErrorCode::Invalid);
+        assert_eq!(code(AttachmentError::InvalidPath), ErrorCode::Invalid);
+        assert_eq!(
+            code(AttachmentError::InvalidReadingPosition),
+            ErrorCode::Invalid
+        );
+        assert_eq!(code(AttachmentError::ContentMismatch), ErrorCode::Mismatch);
+        assert_eq!(
+            code(AttachmentError::FileNotFound(PathBuf::new())),
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            code(AttachmentError::AttachmentNotFound(id)),
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            code(InferenceError::from(InvalidSetting("Enter a model ID."))),
+            ErrorCode::Invalid
+        );
+        assert_eq!(
+            code(InferenceError::from(SelectionConflict)),
+            ErrorCode::Conflict
+        );
+        assert_eq!(code(anyhow::anyhow!("disk full")), ErrorCode::Internal);
+    }
+
+    #[test]
+    fn wrapped_errors_are_classified_by_their_cause() {
+        let conflict = ChatError::from(anyhow::Error::from(SelectionConflict));
+        let inference = InferenceError::from(anyhow::Error::from(SelectionConflict));
+        let internal = AttachmentError::Unexpected(anyhow::anyhow!("disk full"));
+
+        assert_eq!(
+            classify(&conflict.into()),
+            (ErrorCode::Conflict, SelectionConflict.to_string())
+        );
+        assert_eq!(
+            classify(&inference.into()),
+            (ErrorCode::Conflict, SelectionConflict.to_string())
+        );
+        assert_eq!(
+            classify(&internal.into()),
+            (
+                ErrorCode::Internal,
+                "Could not complete the request.".into()
+            )
         );
     }
 }

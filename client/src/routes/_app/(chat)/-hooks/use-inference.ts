@@ -1,16 +1,14 @@
-import { useSyncExternalStore } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { chooseModel, type Selection } from "@/features/inference/api"
-import { newChatModel, pickable } from "@/features/inference/models"
+import { newChatModel, pickable, pinned } from "@/features/inference/models"
 import {
   inferenceQueryOptions,
   modelsQueryOptions,
 } from "@/features/inference/queries"
-import { createStore } from "@/lib/store"
+import { useNewChatSelection } from "@/store/use-new-chat-selection"
 
-/** The model picked on the new chat page, kept until a chat starts with it. */
-const newChatSelection = createStore<Selection | null>(null)
+import type { ModelChange } from "../-components/inference-picker"
 
 /**
  * The model a chat uses, or the one a new chat will use without a chat ID, with the models it can switch to.
@@ -22,13 +20,17 @@ export function useInference(chatId?: string) {
   const options = inferenceQueryOptions(chatId)
   const saved = useQuery(options)
   const library = useQuery(modelsQueryOptions())
-  const draft = useSyncExternalStore(
-    newChatSelection.subscribe,
-    newChatSelection.get
+  const choose = useNewChatSelection((state) => state.choose)
+  const pin = useNewChatSelection((state) => state.pin)
+  const clear = useNewChatSelection((state) => state.clear)
+
+  const draftRevision = useNewChatSelection((state) =>
+    chatId ? null : state.revision
   )
 
   let ready: Selection[] = pickable(library.data)
 
+  const draft = ready.find((item) => item.revision === draftRevision)
   const current = chatId ? saved.data : (draft ?? saved.data)
   if (
     chatId &&
@@ -46,44 +48,41 @@ export function useInference(chatId?: string) {
 
   const selection = chatId
     ? ready.find((item) => item.revision === current?.revision)
-    : (ready.find((item) => item.revision === draft?.revision) ??
-      newChatModel(ready, saved.data))
+    : (draft ?? newChatModel(ready, saved.data))
 
   const change = useMutation({
-    mutationFn: async ({
-      item,
-      expected,
-    }: {
-      item: Selection
-      expected: string
-    }) => (chatId ? chooseModel(item.revision, expected, chatId) : item),
+    mutationFn: ({ item, expected }: ModelChange) =>
+      chooseModel(item.revision, expected, chatId),
     onSuccess: (value) => {
-      if (chatId) {
-        client.setQueryData(options.queryKey, value)
-      } else {
-        newChatSelection.set(value)
-      }
+      client.setQueryData(options.queryKey, value)
     },
   })
 
+  const choosing = change.isPending ? change.variables.item : undefined
+
   return {
     selection,
-    current,
-    ready,
     change,
     picker: {
-      selection,
+      selection: choosing ?? selection,
       current,
       models: ready,
-      onChange: change.mutate,
+      pinned: pinned(library.data),
+      onChange: (request: ModelChange) => {
+        if (chatId) {
+          change.mutate(request)
+        } else {
+          choose(request.item.revision)
+        }
+      },
       changing: change.isPending,
     },
     pinDraft: () => {
-      if (!draft && selection) {
-        newChatSelection.set(selection)
+      if (selection) {
+        pin(selection.revision)
       }
     },
-    reset: () => newChatSelection.set(null),
+    reset: clear,
     unavailable: !selection,
     error: saved.error ?? library.error ?? change.error,
     reload: () => {

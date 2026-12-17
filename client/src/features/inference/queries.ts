@@ -5,6 +5,7 @@ import {
   getExtractionModel,
   getInference,
   getThinking,
+  listConnections,
   listModels,
 } from "./api"
 
@@ -14,11 +15,12 @@ export const inferenceKeys = {
   selection: (chatId?: string) =>
     ["inference", "selection", chatId ?? "default"] as const,
   models: ["inference", "models"] as const,
+  connections: ["inference", "connections"] as const,
   extraction: ["inference", "extraction"] as const,
   thinking: ["inference", "thinking"] as const,
   contextSize: ["inference", "context-size"] as const,
-  /** Mutation key of adding or editing an endpoint. */
-  saveEndpoint: ["inference", "save-endpoint"] as const,
+  /** Mutation key of adding or editing a connection. */
+  saveConnection: ["inference", "save-connection"] as const,
 }
 
 /** The model of a chat, or the default model for new chats without a chat ID. */
@@ -62,5 +64,13 @@ export function modelsQueryOptions() {
       query.state.data?.some((item) => item.status.state === "downloading")
         ? 500
         : false,
+  })
+}
+
+/** Connected providers in the order they were added. */
+export function connectionsQueryOptions() {
+  return queryOptions({
+    queryKey: inferenceKeys.connections,
+    queryFn: listConnections,
   })
 }

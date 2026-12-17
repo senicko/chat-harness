@@ -147,6 +147,7 @@ impl ExtractionModels for Resolver {
             name: "test".into(),
             provider: Arc::new(Extractor),
             thinking: Default::default(),
+            context_window: None,
         })
     }
 
@@ -564,6 +565,7 @@ impl ExtractionModels for SwitchingResolver {
             name: name.into(),
             provider: Arc::new(Named(name, self.0.clone())),
             thinking: Default::default(),
+            context_window: None,
         })
     }
 

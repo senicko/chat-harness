@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import {
   SectionItem,
-  SectionItemDescription,
+  SectionItemHeading,
   SectionItemText,
   SectionItemTitle,
 } from "@/components/section"
@@ -29,13 +29,11 @@ export function ExtractionModel({ models }: { models: Selection[] }) {
     <>
       <SectionItem>
         <SectionItemText>
-          <SectionItemTitle htmlFor="extraction-model">
-            Fact reading
-          </SectionItemTitle>
-          <SectionItemDescription>
-            Reads facts from attached documents. A smaller model finishes
-            sooner.
-          </SectionItemDescription>
+          <SectionItemHeading info="Reads facts from attached documents. A smaller model finishes sooner.">
+            <SectionItemTitle htmlFor="extraction-model">
+              Facts reading model
+            </SectionItemTitle>
+          </SectionItemHeading>
         </SectionItemText>
         <ModelSelect
           id="extraction-model"

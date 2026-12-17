@@ -20,11 +20,11 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 
 impl LlamaServer {
     /// Launches a server process with the given context size and makes it the latest one.
-    pub(super) fn spawn(&self, context: ContextSize) -> anyhow::Result<()> {
+    pub(super) async fn spawn(&self, context: ContextSize) -> anyhow::Result<()> {
         let launch = &self.launch;
 
-        std::fs::write(&launch.preset, preset_file(context))?;
-        let _ = std::fs::remove_file(&launch.socket);
+        tokio::fs::write(&launch.preset, preset_file(context)).await?;
+        let _ = tokio::fs::remove_file(&launch.socket).await;
 
         let child = Command::new(&launch.executable)
             .env_clear()
@@ -61,11 +61,12 @@ impl LlamaServer {
 
         let Some(mut child) = child else {
             *self.process.lock() = process;
+
             return Ok(());
         };
 
         if let Some(pid) = child.id()
-            && let Err(error) = std::fs::write(&launch.pid_file, pid.to_string())
+            && let Err(error) = tokio::fs::write(&launch.pid_file, pid.to_string()).await
         {
             tracing::warn!("could not record the llama-server process: {error}");
         }
@@ -105,7 +106,8 @@ impl LlamaServer {
 /// Stops the server whose process id an earlier run recorded, when that process is still this
 /// data directory's llama-server. Asks it to stop first and kills it after a grace period.
 pub(super) async fn stop_leftover(pid_file: &Path, executable: &Path, socket: &Path) {
-    let Some(pid) = std::fs::read_to_string(pid_file)
+    let Some(pid) = tokio::fs::read_to_string(pid_file)
+        .await
         .ok()
         .and_then(|pid| pid.trim().parse::<u32>().ok())
     else {
@@ -173,6 +175,7 @@ async fn forward_output(output: ChildStderr) {
             Ok(None) => return,
             Err(error) => {
                 tracing::debug!("stopped reading llama-server output: {error}");
+
                 return;
             }
         }
@@ -207,12 +210,17 @@ async fn stop(child: &mut Child) {
     }
 }
 
-/// Gives every model the context size, except the embedding model, which runs in embedding mode
-/// with a context that fits its longest input.
+/// Gives every model the fixed context size, or with Auto leaves each model at its trained
+/// context reduced to fit in memory. The embedding model runs in embedding mode with a context
+/// that fits its longest input.
 fn preset_file(context: ContextSize) -> String {
+    let shared = match context.tokens() {
+        Some(tokens) => format!("[*]\nctx-size = {tokens}\n\n"),
+        None => String::new(),
+    };
+
     format!(
-        "version = 1\n\n[*]\nctx-size = {}\n\n[{EMBEDDING_PRESET}]\nhf-repo = {}\nembeddings = true\nctx-size = 2048\nbatch-size = 2048\nubatch-size = 2048\n",
-        context.tokens(),
+        "version = 1\n\n{shared}[{EMBEDDING_PRESET}]\nhf-repo = {}\nembeddings = true\nctx-size = 2048\nbatch-size = 2048\nubatch-size = 2048\n",
         EMBEDDING.download.reference
     )
 }
@@ -223,10 +231,18 @@ mod tests {
 
     #[test]
     fn the_context_size_applies_to_every_model_but_the_embedding_model() {
-        let preset = preset_file(ContextSize::try_from(65_536).unwrap());
+        let preset = preset_file(ContextSize::Fixed(65_536));
 
         assert!(preset.contains("[*]\nctx-size = 65536\n"));
         assert!(preset.contains("embeddings = true\nctx-size = 2048\n"));
+    }
+
+    #[test]
+    fn auto_leaves_the_context_size_of_chat_models_unset() {
+        let preset = preset_file(ContextSize::Auto);
+
+        assert!(!preset.contains("[*]"));
+        assert_eq!(preset.matches("ctx-size").count(), 1);
     }
 
     #[test]

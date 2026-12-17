@@ -9,6 +9,9 @@ use futures_util::stream::BoxStream;
 pub enum ReplyChunk {
     Reasoning(String),
     Content(String),
+    /// Opaque provider data about a round that ends in a call. Later rounds of the turn send it
+    /// back unchanged with the call result.
+    Replay(String),
     End(RoundEnd),
 }
 
@@ -34,6 +37,8 @@ pub struct ToolExchange {
     pub result_json: String,
     /// Rules sent as a system message right after the result.
     pub instructions: Option<String>,
+    /// Opaque provider data from the round that made the call.
+    pub replay: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

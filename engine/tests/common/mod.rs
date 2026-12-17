@@ -30,6 +30,7 @@ pub async fn with_profile(store: SqliteStore) -> SqliteStore {
             has_key: false,
         },
         credential: None,
+        connection: None,
     };
     store.add(&profile, true).await.unwrap();
     store
@@ -45,6 +46,7 @@ impl ChatModels for FixedModel {
             name: "test".into(),
             provider: self.0.clone(),
             thinking: Default::default(),
+            context_window: None,
         })
     }
 }

@@ -10,40 +10,51 @@ use crate::domain::chat::ChatId;
 
 /// How many tokens a local model holds at once, counting the conversation, tool results and the
 /// reply.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ContextSize(u32);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContextSize {
+    /// The full context the model was trained for, reduced to what fits in memory.
+    #[default]
+    Auto,
+    /// A fixed number of tokens.
+    Fixed(u32),
+}
 
 impl ContextSize {
-    /// The sizes that can be chosen, in tokens.
+    /// The fixed sizes that can be chosen, in tokens.
     pub const CHOICES: [u32; 5] = [8_192, 16_384, 32_768, 65_536, 131_072];
 
-    pub fn tokens(self) -> u32 {
-        self.0
+    /// The fixed number of tokens, or None for Auto.
+    pub fn tokens(self) -> Option<u32> {
+        match self {
+            Self::Auto => None,
+            Self::Fixed(tokens) => Some(tokens),
+        }
     }
 }
 
-impl Default for ContextSize {
-    fn default() -> Self {
-        Self(Self::CHOICES[0])
-    }
-}
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("unsupported context size {0}")]
+pub struct UnsupportedContextSize(pub u32);
 
-impl TryFrom<u32> for ContextSize {
-    type Error = String;
+impl TryFrom<Option<u32>> for ContextSize {
+    type Error = UnsupportedContextSize;
 
-    fn try_from(tokens: u32) -> Result<Self, Self::Error> {
-        if Self::CHOICES.contains(&tokens) {
-            Ok(Self(tokens))
-        } else {
-            Err(format!("unsupported context size {tokens}"))
+    fn try_from(tokens: Option<u32>) -> Result<Self, Self::Error> {
+        match tokens {
+            None => Ok(Self::Auto),
+            Some(tokens) if Self::CHOICES.contains(&tokens) => Ok(Self::Fixed(tokens)),
+            Some(tokens) => Err(UnsupportedContextSize(tokens)),
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
+    /// A server that speaks Chat Completions, or the Responses API at a URL ending in responses.
     Custom,
     Local,
+    OpenAi,
+    Anthropic,
 }
 
 #[derive(Clone)]
@@ -57,12 +68,26 @@ pub struct Selection {
 
 pub struct LibraryEntry {
     pub selection: Selection,
-    /// Whether the picker offers the model.
-    pub listed: bool,
+    /// Whether the picker shows the model before its full list.
+    pub pinned: bool,
+    /// The connection an external model belongs to.
+    pub connection: Option<Uuid>,
 }
 
+#[derive(Clone)]
 pub struct Profile {
     pub selection: Selection,
+    pub credential: Option<Uuid>,
+    /// The connection an external model belongs to.
+    pub connection: Option<Uuid>,
+}
+
+/// An account with a hosted provider or a custom server, holding the key its models share.
+#[derive(Clone)]
+pub struct Connection {
+    pub id: Uuid,
+    pub provider: Provider,
+    pub endpoint: String,
     pub credential: Option<Uuid>,
 }
 
@@ -80,6 +105,8 @@ pub struct ChatModel {
     pub provider: Arc<dyn LlmProvider>,
     /// How much the model thinks in chat replies.
     pub thinking: Thinking,
+    /// How many tokens the model holds at once, when known.
+    pub context_window: Option<u32>,
 }
 
 #[async_trait]
@@ -109,7 +136,7 @@ pub trait RemoteModels: Send + Sync {
 
 #[async_trait]
 pub trait InferenceStore: Send + Sync {
-    /// Lists the saved models offered for selection, followed by local models that are not.
+    /// Lists the saved models that can be selected, local models included.
     async fn library(&self) -> anyhow::Result<Vec<LibraryEntry>>;
 
     /// Assigns a saved model to an idle chat or new chats.
@@ -120,9 +147,39 @@ pub trait InferenceStore: Send + Sync {
         revision: Uuid,
     ) -> anyhow::Result<()>;
 
-    /// Offers or withdraws a saved model in the picker without changing its existing
-    /// conversations.
-    async fn set_listed(&self, revision: Uuid, listed: bool) -> anyhow::Result<()>;
+    /// Removes a saved model from the library without changing its existing conversations.
+    async fn unlist(&self, revision: Uuid) -> anyhow::Result<()>;
+
+    /// Shows or hides a listed model before the full list of the picker.
+    async fn set_pinned(&self, revision: Uuid, pinned: bool) -> anyhow::Result<()>;
+
+    /// Lists saved connections in the order they were added.
+    async fn connections(&self) -> anyhow::Result<Vec<Connection>>;
+
+    /// Reads a saved connection.
+    async fn connection(&self, id: Uuid) -> anyhow::Result<Connection>;
+
+    /// Saves a new connection with its first models.
+    async fn add_connection(
+        &self,
+        connection: &Connection,
+        models: &[Profile],
+    ) -> anyhow::Result<()>;
+
+    /// Saves changes to a connection and lists each replacement in place of the model it
+    /// replaces, pinned as that model was. The default for new chats and the fact reading model
+    /// follow each replacement. Chats follow only when move_chats is set. Fails with a conflict
+    /// when a replaced model is no longer listed.
+    async fn update_connection(
+        &self,
+        connection: &Connection,
+        replacements: &[(Uuid, Profile)],
+        move_chats: bool,
+    ) -> anyhow::Result<()>;
+
+    /// Deletes a connection and removes its models from the library without changing their
+    /// existing conversations.
+    async fn remove_connection(&self, id: Uuid) -> anyhow::Result<()>;
 
     /// Reads a saved immutable profile.
     async fn profile(&self, id: Uuid) -> anyhow::Result<Profile>;
@@ -149,20 +206,9 @@ pub trait InferenceStore: Send + Sync {
     /// is no longer listed.
     async fn choose_extraction(&self, revision: Uuid) -> anyhow::Result<()>;
 
-    /// Adds a library entry and optionally makes it the default for new chats. The first default
-    /// also becomes the fact reading model.
+    /// Adds a pinned library entry and optionally makes it the default for new chats. The first
+    /// default also becomes the fact reading model.
     async fn add(&self, profile: &Profile, make_default: bool) -> anyhow::Result<()>;
-
-    /// Lists a new profile in place of a listed entry and keeps the default for new chats and the
-    /// fact reading model on it.
-    /// Chats on the previous entry follow only when move_chats is set. Fails with a conflict
-    /// when the previous entry is no longer listed.
-    async fn replace(
-        &self,
-        previous: Uuid,
-        profile: &Profile,
-        move_chats: bool,
-    ) -> anyhow::Result<()>;
 }
 
 #[async_trait]
@@ -195,8 +241,8 @@ pub enum ModelStatus {
 /// A model that runs on this computer.
 #[derive(Clone, Debug)]
 pub struct LocalModel {
-    /// The name used in saved chats.
-    pub name: &'static str,
+    /// The model ID used in saved chats.
+    pub id: &'static str,
     /// The download size in bytes.
     pub size: u64,
     pub status: ModelStatus,
@@ -204,24 +250,27 @@ pub struct LocalModel {
 
 #[async_trait]
 pub trait LocalModels: Send + Sync {
-    /// Names the models that can run on this computer, in catalog order.
-    fn names(&self) -> Vec<&'static str>;
+    /// Returns the IDs of the models that can run on this computer, in catalog order.
+    fn ids(&self) -> Vec<&'static str>;
 
     /// Lists the models that can run on this computer with their download state.
     async fn list(&self) -> anyhow::Result<Vec<LocalModel>>;
 
     /// Starts downloading the model, or resumes a paused download, unless it is downloaded or
     /// downloading.
-    async fn download(&self, name: &str) -> anyhow::Result<()>;
+    async fn download(&self, id: &str) -> anyhow::Result<()>;
 
     /// Pauses a running download and keeps what it received. Downloading again resumes it.
-    async fn pause(&self, name: &str) -> anyhow::Result<()>;
+    async fn pause(&self, id: &str) -> anyhow::Result<()>;
 
     /// Stops a download or deletes the downloaded model.
-    async fn delete(&self, name: &str) -> anyhow::Result<()>;
+    async fn delete(&self, id: &str) -> anyhow::Result<()>;
 
     /// Returns a provider for a downloaded model. The model loads on the first request.
-    fn provider(&self, name: &str) -> anyhow::Result<Arc<dyn LlmProvider>>;
+    fn provider(&self, id: &str) -> anyhow::Result<Arc<dyn LlmProvider>>;
+
+    /// Loads a downloaded model unless it is loaded and returns how many tokens it holds at once.
+    async fn context_window(&self, id: &str) -> anyhow::Result<u32>;
 
     /// Sets how many tokens each local model holds at once. A new size restarts the local
     /// models, which ends the replies they are writing and resumes their downloads.
