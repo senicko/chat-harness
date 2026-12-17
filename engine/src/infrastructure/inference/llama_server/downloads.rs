@@ -25,12 +25,19 @@ const DOWNLOADED: [&str; 5] = ["downloaded", "unloaded", "loading", "loaded", "s
 
 pub(super) type Progress = Arc<Mutex<HashMap<String, (u64, u64)>>>;
 
+/// The download state the server reports for each model, with the bytes each partly downloaded
+/// model kept on disk.
+pub(super) struct Statuses {
+    models: HashMap<String, String>,
+    partial: HashMap<String, u64>,
+}
+
 impl LlamaServer {
     /// Continues the downloads of known models that an earlier run left unfinished, then marks
     /// the resume as done.
     pub(super) async fn resume_downloads(self: Arc<Self>, done: watch::Sender<bool>) {
         let statuses = self.statuses().await.unwrap_or_default();
-        let paused = self.paused.lock().clone();
+        let paused = self.paused.lock().await.clone();
 
         for entry in unfinished(&statuses, &paused) {
             match self.download_entry(entry).await {
@@ -48,7 +55,7 @@ impl LlamaServer {
     }
 
     /// Reads the download state of each model once unfinished downloads were resumed.
-    pub(super) async fn current_statuses(&self) -> Option<HashMap<String, String>> {
+    pub(super) async fn current_statuses(&self) -> Option<Statuses> {
         drop(self.restarting.lock().await);
 
         let mut resumed = self.process.lock().resumed.clone();
@@ -58,7 +65,10 @@ impl LlamaServer {
             tracing::warn!("listing local models before unfinished downloads were resumed");
         }
 
-        self.statuses().await
+        let models = self.statuses().await?;
+        let partial = self.partial_bytes(&models).await;
+
+        Some(Statuses { models, partial })
     }
 
     /// Reads the download state of each model, or None when the server is unavailable.
@@ -108,24 +118,24 @@ impl LlamaServer {
         }
     }
 
-    pub(super) fn model_status(
-        &self,
-        entry: &Entry,
-        statuses: Option<&HashMap<String, String>>,
-    ) -> ModelStatus {
+    pub(super) fn model_status(&self, entry: &Entry, statuses: Option<&Statuses>) -> ModelStatus {
         if let Some(&(received, total)) = self.progress.lock().get(entry.reference) {
             return ModelStatus::Downloading { received, total };
         }
 
-        let status = statuses.and_then(|statuses| statuses.get(entry.reference));
+        let status = statuses.and_then(|statuses| statuses.models.get(entry.reference));
 
         model_status(status.map(String::as_str), entry.size, || {
-            self.partial_bytes(entry.reference)
+            statuses
+                .and_then(|statuses| statuses.partial.get(entry.reference))
+                .copied()
+                .unwrap_or(0)
         })
     }
 
-    /// Counts the bytes a paused download kept on disk, or 0 when the server has no record of it.
-    fn partial_bytes(&self, reference: &str) -> u64 {
+    /// Counts the bytes each partly downloaded model kept on disk. Models the server has no
+    /// record of are left out.
+    async fn partial_bytes(&self, statuses: &HashMap<String, String>) -> HashMap<String, u64> {
         #[derive(Deserialize)]
         struct Unfinished {
             downloads: Vec<Download>,
@@ -142,28 +152,39 @@ impl LlamaServer {
             path: PathBuf,
         }
 
-        let Ok(text) = std::fs::read_to_string(&self.unfinished_file) else {
-            return 0;
+        let mut bytes = HashMap::new();
+
+        if !statuses.values().any(|status| status == "incomplete") {
+            return bytes;
+        }
+
+        let Ok(text) = tokio::fs::read_to_string(&self.unfinished_file).await else {
+            return bytes;
         };
 
         let Ok(unfinished) = serde_json::from_str::<Unfinished>(&text) else {
             tracing::debug!("could not read the unfinished downloads record");
-            return 0;
+            return bytes;
         };
 
-        unfinished
-            .downloads
-            .iter()
-            .filter(|download| download.model == reference)
-            .flat_map(|download| &download.partials)
-            .filter_map(|partial| std::fs::metadata(&partial.path).ok())
-            .map(|metadata| metadata.len())
-            .sum()
+        for download in unfinished.downloads {
+            if statuses.get(&download.model).map(String::as_str) != Some("incomplete") {
+                continue;
+            }
+
+            for partial in download.partials {
+                if let Ok(metadata) = tokio::fs::metadata(&partial.path).await {
+                    *bytes.entry(download.model.clone()).or_default() += metadata.len();
+                }
+            }
+        }
+
+        bytes
     }
 
     /// Records whether a download was paused on request.
-    pub(super) fn set_paused(&self, reference: &str, paused: bool) {
-        let mut set = self.paused.lock();
+    pub(super) async fn set_paused(&self, reference: &str, paused: bool) {
+        let mut set = self.paused.lock().await;
 
         let changed = if paused {
             set.insert(reference.to_owned())
@@ -178,11 +199,14 @@ impl LlamaServer {
         let mut references: Vec<_> = set.iter().collect();
         references.sort();
 
-        let written = serde_json::to_string(&references)
-            .map_err(anyhow::Error::from)
-            .and_then(|json| Ok(std::fs::write(&self.paused_file, json)?));
+        let written = async {
+            let json = serde_json::to_string(&references)?;
+            tokio::fs::write(&self.paused_file, json).await?;
 
-        if let Err(error) = written {
+            anyhow::Ok(())
+        };
+
+        if let Err(error) = written.await {
             tracing::warn!("could not record paused downloads: {error:#}");
         }
     }

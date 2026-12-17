@@ -8,7 +8,9 @@ use engine::{
             MessagePart, MessageRepository, MessageStatus, ReplyOutcome, Role, SendNow, Submission,
             ToolActivity, ToolStatus,
         },
-        inference::{ContextSize, InferenceStore, Profile, Provider, Selection, llm::Thinking},
+        inference::{
+            Connection, ContextSize, InferenceStore, Profile, Provider, Selection, llm::Thinking,
+        },
     },
     infrastructure::persistence::SqliteStore,
 };
@@ -396,25 +398,39 @@ async fn failed_reply_leaves_batch_for_an_explicit_resume() {
     ));
 }
 
-fn remote(model: &str) -> Profile {
+fn connection() -> Connection {
+    Connection {
+        id: Uuid::now_v7(),
+        provider: Provider::Custom,
+        endpoint: "https://example.invalid/v1".into(),
+        credential: None,
+    }
+}
+
+fn remote(connection: &Connection, model: &str) -> Profile {
     Profile {
         selection: Selection {
             revision: Uuid::now_v7(),
-            provider: Provider::Custom,
-            endpoint: "https://example.invalid/v1".into(),
+            provider: connection.provider,
+            endpoint: connection.endpoint.clone(),
             model: model.into(),
             has_key: false,
         },
         credential: None,
+        connection: Some(connection.id),
     }
 }
 
 #[tokio::test]
 async fn the_fact_reading_model_starts_as_the_first_default_and_follows_its_replacement() {
     let store = store().await;
-    let small = remote("small");
-    let replacement = remote("small v2");
-    store.add(&small, true).await.unwrap();
+    let server = connection();
+    let small = remote(&server, "small");
+    let replacement = remote(&server, "small v2");
+    store
+        .add_connection(&server, std::slice::from_ref(&small))
+        .await
+        .unwrap();
 
     let first = store.extraction().await.unwrap().unwrap();
     assert_eq!(first.selection.revision, REVISION);
@@ -424,17 +440,18 @@ async fn the_fact_reading_model_starts_as_the_first_default_and_follows_its_repl
         .await
         .unwrap();
     store
-        .replace(small.selection.revision, &replacement, false)
+        .update_connection(
+            &server,
+            &[(small.selection.revision, replacement.clone())],
+            false,
+        )
         .await
         .unwrap();
 
     let chosen = store.extraction().await.unwrap().unwrap();
     assert_eq!(chosen.selection.revision, replacement.selection.revision);
 
-    store
-        .set_listed(replacement.selection.revision, false)
-        .await
-        .unwrap();
+    store.unlist(replacement.selection.revision).await.unwrap();
     assert!(store.extraction().await.unwrap().is_none());
     assert!(
         store
@@ -442,6 +459,76 @@ async fn the_fact_reading_model_starts_as_the_first_default_and_follows_its_repl
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn connections_keep_their_models_pins_and_provider() {
+    let store = store().await;
+    let hosted = Connection {
+        provider: Provider::Anthropic,
+        endpoint: "https://api.anthropic.com/v1/messages".into(),
+        credential: Some(Uuid::now_v7()),
+        ..connection()
+    };
+    let sonnet = remote(&hosted, "sonnet");
+    let haiku = remote(&hosted, "haiku");
+    store
+        .add_connection(&hosted, &[sonnet.clone(), haiku.clone()])
+        .await
+        .unwrap();
+
+    let saved = store.connection(hosted.id).await.unwrap();
+    assert_eq!(saved.provider, Provider::Anthropic);
+    assert_eq!(saved.credential, hosted.credential);
+    assert_eq!(store.connections().await.unwrap().len(), 1);
+
+    store
+        .set_pinned(haiku.selection.revision, false)
+        .await
+        .unwrap();
+
+    let renamed = remote(&hosted, "haiku");
+    store
+        .update_connection(
+            &hosted,
+            &[(haiku.selection.revision, renamed.clone())],
+            true,
+        )
+        .await
+        .unwrap();
+
+    let library = store.library().await.unwrap();
+    let pins: Vec<_> = library
+        .iter()
+        .filter(|entry| entry.connection == Some(hosted.id))
+        .map(|entry| (entry.selection.revision, entry.pinned))
+        .collect();
+    assert_eq!(
+        pins,
+        [
+            (sonnet.selection.revision, true),
+            (renamed.selection.revision, false)
+        ]
+    );
+
+    store.remove_connection(hosted.id).await.unwrap();
+
+    assert!(store.connections().await.unwrap().is_empty());
+    assert!(
+        store
+            .library()
+            .await
+            .unwrap()
+            .iter()
+            .all(|entry| entry.connection.is_none())
+    );
+    assert!(
+        store
+            .set_pinned(sonnet.selection.revision, true)
+            .await
+            .is_err()
+    );
+    assert!(store.remove_connection(hosted.id).await.is_err());
 }
 
 #[tokio::test]
@@ -456,19 +543,24 @@ async fn the_thinking_level_starts_automatic_and_is_kept() {
 }
 
 #[tokio::test]
-async fn the_context_size_starts_at_eight_thousand_tokens_and_is_kept() {
+async fn the_context_size_starts_at_auto_and_is_kept() {
     let store = store().await;
-    let larger = ContextSize::try_from(32_768).unwrap();
+    let larger = ContextSize::Fixed(32_768);
 
-    assert_eq!(store.context_size().await.unwrap().tokens(), 8_192);
+    assert_eq!(store.context_size().await.unwrap(), ContextSize::Auto);
 
     store.set_context_size(larger).await.unwrap();
 
     assert_eq!(store.context_size().await.unwrap(), larger);
+
+    store.set_context_size(ContextSize::Auto).await.unwrap();
+
+    assert_eq!(store.context_size().await.unwrap(), ContextSize::Auto);
 }
 
 #[test]
 fn only_listed_context_sizes_can_be_chosen() {
-    assert!(ContextSize::try_from(131_072).is_ok());
-    assert!(ContextSize::try_from(10_000).is_err());
+    assert_eq!(ContextSize::try_from(None), Ok(ContextSize::Auto));
+    assert!(ContextSize::try_from(Some(131_072)).is_ok());
+    assert!(ContextSize::try_from(Some(10_000)).is_err());
 }

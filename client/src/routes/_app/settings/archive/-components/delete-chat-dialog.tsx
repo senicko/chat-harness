@@ -1,15 +1,6 @@
 import { useState } from "react"
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
+import { ConfirmDialog } from "@/components/confirm-dialog"
 import type { ArchivedChat } from "@/features/chats/api"
 
 interface DeleteChatDialogProps {
@@ -38,42 +29,30 @@ export function DeleteChatDialog({
   const shown = chat ?? lastChat
 
   return (
-    <AlertDialog
+    <ConfirmDialog
       open={chat !== undefined}
-      onOpenChange={(open) => {
-        if (!open) {
-          onDismiss()
+      title="Delete this chat?"
+      description={
+        <>
+          {shown?.title} and all of its messages will be deleted. This cannot be
+          undone. Attached PDF files stay on your disk.
+        </>
+      }
+      confirmLabel="Delete"
+      destructive
+      confirmDisabled={busy || !chat}
+      onConfirm={() => {
+        if (chat) {
+          onConfirm(chat)
         }
       }}
+      onDismiss={onDismiss}
     >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Delete this chat?</AlertDialogTitle>
-          <AlertDialogDescription>
-            {shown?.title} and all of its messages will be deleted. This cannot
-            be undone. Attached PDF files stay on your disk.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error.message}
-          </p>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            disabled={busy || !chat}
-            onClick={() => {
-              if (chat) {
-                onConfirm(chat)
-              }
-            }}
-          >
-            Delete
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error.message}
+        </p>
+      )}
+    </ConfirmDialog>
   )
 }

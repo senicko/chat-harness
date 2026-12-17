@@ -1,4 +1,5 @@
 pub mod generation_coordinator;
+mod history;
 pub mod reply_writer;
 pub mod tool_registry;
 pub mod turn_runner;
@@ -15,6 +16,7 @@ use crate::domain::{
         ArchivedChat, Chat, ChatDeletion, ChatId, ChatRepository, ChatSummary, Message, MessageId,
         MessageRepository, MessageStatus, Role, SendNow, StopRequest, Submission,
     },
+    inference::SelectionConflict,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -32,7 +34,19 @@ pub enum ChatError {
     RequestConflict,
 
     #[error(transparent)]
-    Unexpected(#[from] anyhow::Error),
+    SelectionConflict(#[from] SelectionConflict),
+
+    #[error(transparent)]
+    Unexpected(anyhow::Error),
+}
+
+impl From<anyhow::Error> for ChatError {
+    fn from(error: anyhow::Error) -> Self {
+        match error.downcast::<SelectionConflict>() {
+            Ok(conflict) => Self::SelectionConflict(conflict),
+            Err(error) => Self::Unexpected(error),
+        }
+    }
 }
 
 /// Stores chats and generates replies in the background,
@@ -59,6 +73,7 @@ impl ChatService {
         }
     }
 
+    /// Creates a chat that uses the saved model with the given revision.
     pub async fn create_chat(
         &self,
         title: String,
@@ -107,7 +122,9 @@ impl ChatService {
         Ok(self.message_repository.list(chat_id).await?)
     }
 
-    /// Accepts a prompt even when the previous reply is still generating.
+    /// Accepts a prompt even when the previous reply is still generating and reports whether it
+    /// started a reply or was queued. A repeated request id returns the earlier prompt as a
+    /// duplicate, or fails with RequestConflict when its content differs.
     pub async fn send(
         &self,
         chat_id: ChatId,
@@ -165,6 +182,8 @@ impl ChatService {
         .context("send now task failed")??)
     }
 
+    /// Streams the events of a reply after the given entry, or from the start. Fails with
+    /// MessageNotFound when the message is not in the chat or its stream has expired.
     pub async fn events(
         &self,
         chat_id: ChatId,

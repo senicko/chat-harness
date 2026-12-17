@@ -1,5 +1,6 @@
-import type { ComponentProps, HTMLAttributes } from "react"
+import type { ComponentProps, HTMLAttributes, ReactNode } from "react"
 
+import { InfoTip } from "@/components/info-tip"
 import { cn } from "@/lib/utils"
 
 /** A full width block separated from the previous one by a line, with its children in a centered column. */
@@ -119,6 +120,22 @@ function SectionItemDescription({
   )
 }
 
+/** The item name followed by an info icon that explains the setting on hover or focus. */
+function SectionItemHeading({
+  info,
+  children,
+}: {
+  info: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      {children}
+      <InfoTip label="About this setting">{info}</InfoTip>
+    </div>
+  )
+}
+
 export {
   Section,
   SectionContent,
@@ -126,6 +143,7 @@ export {
   SectionHeader,
   SectionItem,
   SectionItemDescription,
+  SectionItemHeading,
   SectionItemText,
   SectionItemTitle,
   SectionTitle,

@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use tokio::{sync::watch, time::timeout};
 
 use super::{
+    history,
     reply_writer::ReplyWriter,
     tool_registry::{Offer, ToolRegistry},
 };
@@ -42,6 +43,7 @@ async fn interruptible<T>(
         biased;
         signal = stop.wait_for(|requested| *requested) => {
             drop(signal.context("stop channel closed")?);
+
             Err(Interrupted.into())
         }
         value = work => Ok(value),
@@ -129,7 +131,8 @@ impl TurnRunner {
             .context("turn timed out")?
     }
 
-    /// Keeps call and result pairs available to subsequent rounds in this turn.
+    /// Streams model rounds until the model answers, running each tool call it requests in
+    /// between. Older history that does not fit the context window is left out.
     async fn run_turn(
         &self,
         chat_id: ChatId,
@@ -142,6 +145,25 @@ impl TurnRunner {
         let context = ToolContext { chat_id };
         let offer = interruptible(stop, self.registry.offer(context)).await?;
         let system_prompt = system_prompt(&offer);
+
+        let history = match model.context_window {
+            Some(window) => {
+                let prompt = history::prompt_tokens(system_prompt.as_deref(), offer.definitions());
+                let kept = history::fit(history, window, prompt);
+
+                if kept.len() < history.len() {
+                    tracing::debug!(
+                        kept = kept.len(),
+                        dropped = history.len() - kept.len(),
+                        "older messages do not fit in the context window"
+                    );
+                }
+
+                kept
+            }
+            None => history,
+        };
+
         let mut exchanges: Vec<ToolExchange> = Vec::new();
         let mut allow_calls = !offer.definitions().is_empty();
 
@@ -159,7 +181,7 @@ impl TurnRunner {
                 thinking: model.thinking,
             };
 
-            let (end, content) = self
+            let (end, content, replay) = self
                 .read_round(provider.as_ref(), request, writer, stop)
                 .await?;
 
@@ -184,6 +206,7 @@ impl TurnRunner {
                         call,
                         result_json: invocation.result_json,
                         instructions: invocation.instructions,
+                        replay,
                     });
 
                     allow_calls =
@@ -193,16 +216,18 @@ impl TurnRunner {
         }
     }
 
-    /// Returns the single terminal outcome and the assistant text needed for continuation.
+    /// Returns the single terminal outcome with the assistant text and provider data needed for
+    /// continuation.
     async fn read_round(
         &self,
         provider: &dyn LlmProvider,
         request: ModelRequest<'_>,
         writer: &mut ReplyWriter<'_>,
         stop: &mut watch::Receiver<bool>,
-    ) -> anyhow::Result<(RoundEnd, String)> {
+    ) -> anyhow::Result<(RoundEnd, String, Option<String>)> {
         let mut stream = interruptible(stop, provider.stream_chat(request)).await??;
         let mut content = String::new();
+        let mut replay = None;
         let mut end = None;
 
         while let Some(chunk) = interruptible(stop, stream.next()).await? {
@@ -216,13 +241,18 @@ impl TurnRunner {
                     content.push_str(&text);
                     writer.emit(MessageEvent::Delta(text)).await?;
                 }
+                ReplyChunk::Replay(data) => {
+                    ensure!(replay.is_none(), "repeated replay data");
+
+                    replay = Some(data);
+                }
                 ReplyChunk::End(outcome) => {
                     end = Some(outcome);
                 }
             }
         }
 
-        Ok((end.context("missing round end")?, content))
+        Ok((end.context("missing round end")?, content, replay))
     }
 }
 

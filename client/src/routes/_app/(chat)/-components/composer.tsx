@@ -5,7 +5,7 @@ import { AttachMenu } from "./attach-menu"
 import { ComposerError, type ComposerErrorProps } from "./composer-error"
 import { InferencePicker, type InferencePickerProps } from "./inference-picker"
 
-/** What the composer reads and does. A new chat and an existing chat each provide one. */
+/** What the composer reads and does. */
 export interface ComposerController {
   draft: string
   setDraft: (value: string) => void

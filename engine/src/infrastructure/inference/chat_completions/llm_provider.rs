@@ -1,10 +1,8 @@
-use std::time::Duration;
-
-use anyhow::{Context, bail};
+use anyhow::Context;
 use async_stream::try_stream;
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use reqwest::{Client, Response, Url};
+use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
@@ -16,15 +14,14 @@ use crate::{
             LlmProvider, ModelRequest, ReplyChunk, ReplyStream, Thinking, ToolChoice,
         },
     },
-    infrastructure::inference::event_stream::Decoder,
+    infrastructure::inference::{
+        endpoint::{self, IDLE_TIMEOUT, Refusal},
+        event_stream::Decoder,
+    },
 };
 
-/// How long a stream may go without data before it fails.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// The longest part of an error response kept for diagnostics.
-const MAX_ERROR_BYTES: usize = 2048;
-
+/// Streams replies from an endpoint that speaks Chat Completions. Thinking is requested through
+/// the reasoning effort parameter unless with_thinking_budget is set.
 pub struct ChatCompletions {
     http_client: Client,
     url: Url,
@@ -65,30 +62,35 @@ impl ChatCompletions {
 
         self
     }
+
+    /// Posts one request. A response without a success status comes back as a refusal.
+    async fn post(&self, body: &Value) -> anyhow::Result<Result<reqwest::Response, Refusal>> {
+        endpoint::post(&self.http_client, &self.url, self.key.as_deref(), body).await
+    }
 }
 
 #[async_trait]
 impl LlmProvider for ChatCompletions {
     /// Streams one completion and validates its finish reason after the final SSE marker.
+    /// A request with tools that the endpoint refuses over its reasoning effort is sent once
+    /// more with reasoning off.
     async fn stream_chat(&self, request: ModelRequest<'_>) -> anyhow::Result<ReplyStream> {
-        let body = request_body(&self.model, request, self.control);
-        let mut post = self.http_client.post(self.url.clone());
+        let mut body = request_body(&self.model, request, self.control);
+        let mut outcome = self.post(&body).await?;
 
-        if let Some(key) = &self.key {
-            post = post.bearer_auth(key);
+        if let Err(refusal) = &outcome
+            && refuses_reasoning_with_tools(&body, refusal)
+        {
+            tracing::warn!(
+                "{} refused reasoning with tools, retrying with reasoning off",
+                self.model
+            );
+
+            body["reasoning_effort"] = json!("none");
+            outcome = self.post(&body).await?;
         }
 
-        let response = post
-            .json(&body)
-            .send()
-            .await
-            .context("failed to reach inference endpoint")?;
-        let status = response.status();
-
-        if !status.is_success() {
-            let detail = error_body(response).await;
-            bail!("inference endpoint returned {status}: {detail}");
-        }
+        let response = outcome.map_err(Refusal::into_error)?;
 
         let stream = try_stream! {
             let mut chunks = response.bytes_stream();
@@ -120,25 +122,12 @@ impl LlmProvider for ChatCompletions {
     }
 }
 
-/// Reads the start of an error response as text.
-async fn error_body(response: Response) -> String {
-    let mut body = Vec::new();
-    let mut chunks = response.bytes_stream();
-
-    while body.len() < MAX_ERROR_BYTES {
-        match chunks.next().await {
-            Some(Ok(chunk)) => body.extend_from_slice(&chunk),
-            Some(Err(error)) => {
-                tracing::debug!("could not read an error response: {error}");
-                break;
-            }
-            None => break,
-        }
-    }
-
-    body.truncate(MAX_ERROR_BYTES);
-
-    String::from_utf8_lossy(&body).trim().to_owned()
+/// Whether the endpoint refused a request with tools because of its reasoning effort and has not
+/// yet been asked with reasoning off.
+fn refuses_reasoning_with_tools(body: &Value, refusal: &Refusal) -> bool {
+    body.get("tools").is_some()
+        && body["reasoning_effort"] != "none"
+        && refusal.names_param("reasoning_effort")
 }
 
 /// Encodes chat history followed by this turn’s assistant calls and matching tool results.
@@ -248,11 +237,118 @@ fn budget(level: Thinking) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use axum::{Json, Router, http, routing::post};
+
     use super::*;
     use crate::domain::{
         chat::tool::{ToolCall, ToolDefinition},
-        inference::llm::{ChatMessage, ToolExchange},
+        inference::llm::{ChatMessage, RoundEnd, ToolExchange},
     };
+
+    /// Serves an endpoint that accepts tools only with reasoning off. When the flag is unset it
+    /// refuses every request over its model instead. Returns its URL and the reasoning efforts
+    /// it received.
+    async fn endpoint(tools_need_reasoning_off: bool) -> (Url, Arc<Mutex<Vec<Value>>>) {
+        let efforts = Arc::new(Mutex::new(Vec::new()));
+        let seen = efforts.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let router = Router::new().route(
+            "/generate",
+            post(move |Json(body): Json<Value>| async move {
+                seen.lock().unwrap().push(body["reasoning_effort"].clone());
+
+                if !tools_need_reasoning_off {
+                    let error = json!({"error": {"message": "Unknown model.", "param": "model"}});
+
+                    return (http::StatusCode::BAD_REQUEST, error.to_string());
+                }
+
+                if body["reasoning_effort"] != "none" {
+                    let error = json!({"error": {
+                        "message": "Function tools with reasoning_effort are not supported.",
+                        "type": "invalid_request_error",
+                        "param": "reasoning_effort",
+                        "code": null
+                    }});
+
+                    return (http::StatusCode::BAD_REQUEST, error.to_string());
+                }
+
+                let frame = json!({"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]});
+
+                (
+                    http::StatusCode::OK,
+                    format!("data: {frame}\n\ndata: [DONE]\n\n"),
+                )
+            }),
+        );
+
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        (format!("http://{addr}/generate").parse().unwrap(), efforts)
+    }
+
+    async fn stream_with_tools(url: Url, thinking: Thinking) -> anyhow::Result<Vec<ReplyChunk>> {
+        let history = [ChatMessage {
+            role: Role::User,
+            content: "Now?".into(),
+        }];
+        let tools = [ToolDefinition {
+            name: "getTime".into(),
+            description: "Current time".into(),
+            input_schema: json!({"type": "object"}),
+        }];
+
+        let provider = ChatCompletions::new(Client::new(), url, "gemma".into(), None);
+        let stream = provider
+            .stream_chat(ModelRequest {
+                system_prompt: None,
+                history: &history,
+                tools: &tools,
+                exchanges: &[],
+                choice: ToolChoice::Auto,
+                thinking,
+            })
+            .await?;
+
+        stream.collect::<Vec<_>>().await.into_iter().collect()
+    }
+
+    #[tokio::test]
+    async fn tools_refused_over_reasoning_are_retried_with_reasoning_off() {
+        for (thinking, first) in [
+            (Thinking::Auto, Value::Null),
+            (Thinking::High, json!("high")),
+        ] {
+            let (url, efforts) = endpoint(true).await;
+
+            let chunks = stream_with_tools(url, thinking).await.unwrap();
+
+            assert_eq!(
+                chunks,
+                [
+                    ReplyChunk::Content("hi".into()),
+                    ReplyChunk::End(RoundEnd::Answer)
+                ]
+            );
+            assert_eq!(*efforts.lock().unwrap(), [first, json!("none")]);
+        }
+    }
+
+    #[tokio::test]
+    async fn other_refusals_fail_without_a_retry() {
+        let (url, efforts) = endpoint(false).await;
+
+        let error = stream_with_tools(url, Thinking::High).await.unwrap_err();
+
+        assert!(error.to_string().contains("400 Bad Request"));
+        assert!(error.to_string().contains("Unknown model."));
+        assert_eq!(*efforts.lock().unwrap(), [json!("high")]);
+    }
 
     #[test]
     fn tools_and_continuation_use_correlated_ids_and_json_strings() {
@@ -274,6 +370,7 @@ mod tests {
             },
             result_json: r#"{"timeZone":"UTC"}"#.into(),
             instructions: Some("Name the time zone.".into()),
+            replay: None,
         }];
 
         let body = request_body(

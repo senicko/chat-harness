@@ -164,6 +164,31 @@ async fn exposes_the_clock_and_keeps_results_in_the_private_transcript() {
 }
 
 #[tokio::test]
+async fn replay_data_follows_its_call_into_later_rounds() {
+    let turn = run(vec![
+        vec![ReplyChunk::Replay("opaque".into()), call("c1", "{}")],
+        vec![
+            ReplyChunk::Content("14:37".into()),
+            ReplyChunk::End(RoundEnd::Answer),
+        ],
+    ])
+    .await;
+
+    turn.result.unwrap();
+    assert_eq!(turn.requests[1].1[0].replay.as_deref(), Some("opaque"));
+
+    let repeated = run(vec![vec![
+        ReplyChunk::Replay("a".into()),
+        ReplyChunk::Replay("b".into()),
+        call("c1", "{}"),
+    ]])
+    .await;
+
+    assert!(repeated.result.is_err());
+    assert!(repeated.events.is_empty());
+}
+
+#[tokio::test]
 async fn ordinary_answer_needs_no_tool() {
     let turn = run(vec![vec![
         ReplyChunk::Content("4".into()),

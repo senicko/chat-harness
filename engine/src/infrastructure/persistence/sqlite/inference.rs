@@ -8,8 +8,8 @@ use super::{SqliteStore, message_row::status_name};
 use crate::domain::{
     chat::{ChatId, MessageStatus},
     inference::{
-        ContextSize, InferenceStore, LibraryEntry, Profile, Provider, Selection, SelectionConflict,
-        llm::Thinking,
+        Connection, ContextSize, InferenceStore, LibraryEntry, Profile, Provider, Selection,
+        SelectionConflict, llm::Thinking,
     },
 };
 
@@ -29,16 +29,38 @@ struct StoredSelection {
 enum StoredProvider {
     Custom,
     Local,
+    #[serde(rename = "openai")]
+    OpenAi,
+    Anthropic,
+}
+
+impl From<Provider> for StoredProvider {
+    fn from(provider: Provider) -> Self {
+        match provider {
+            Provider::Custom => Self::Custom,
+            Provider::Local => Self::Local,
+            Provider::OpenAi => Self::OpenAi,
+            Provider::Anthropic => Self::Anthropic,
+        }
+    }
+}
+
+impl From<StoredProvider> for Provider {
+    fn from(stored: StoredProvider) -> Self {
+        match stored {
+            StoredProvider::Custom => Self::Custom,
+            StoredProvider::Local => Self::Local,
+            StoredProvider::OpenAi => Self::OpenAi,
+            StoredProvider::Anthropic => Self::Anthropic,
+        }
+    }
 }
 
 impl From<&Selection> for StoredSelection {
     fn from(selection: &Selection) -> Self {
         Self {
             revision: selection.revision,
-            provider: match selection.provider {
-                Provider::Custom => StoredProvider::Custom,
-                Provider::Local => StoredProvider::Local,
-            },
+            provider: selection.provider.into(),
             endpoint: selection.endpoint.clone(),
             model: selection.model.clone(),
             has_key: selection.has_key,
@@ -50,10 +72,7 @@ impl From<StoredSelection> for Selection {
     fn from(stored: StoredSelection) -> Self {
         Self {
             revision: stored.revision,
-            provider: match stored.provider {
-                StoredProvider::Custom => Provider::Custom,
-                StoredProvider::Local => Provider::Local,
-            },
+            provider: stored.provider.into(),
             endpoint: stored.endpoint,
             model: stored.model,
             has_key: stored.has_key,
@@ -65,6 +84,7 @@ impl From<StoredSelection> for Selection {
 struct ProfileRow {
     selection: Json<StoredSelection>,
     credential: Option<Uuid>,
+    connection: Option<Uuid>,
 }
 
 impl From<ProfileRow> for Profile {
@@ -72,18 +92,88 @@ impl From<ProfileRow> for Profile {
         Self {
             selection: row.selection.0.into(),
             credential: row.credential,
+            connection: row.connection,
         }
     }
 }
 
-/// Saves a new profile.
+#[derive(FromRow)]
+struct ConnectionRow {
+    id: Uuid,
+    provider: Json<StoredProvider>,
+    endpoint: String,
+    credential: Option<Uuid>,
+}
+
+impl From<ConnectionRow> for Connection {
+    fn from(row: ConnectionRow) -> Self {
+        Self {
+            id: row.id,
+            provider: row.provider.0.into(),
+            endpoint: row.endpoint,
+            credential: row.credential,
+        }
+    }
+}
+
+/// Saves a new pinned profile.
 async fn insert_profile(db: &mut SqliteConnection, profile: &Profile) -> anyhow::Result<()> {
-    sqlx::query("INSERT INTO profiles(id,selection,credential) VALUES(?,?,?)")
+    sqlx::query("INSERT INTO profiles(id,selection,credential,connection) VALUES(?,?,?,?)")
         .bind(profile.selection.revision)
         .bind(Json(StoredSelection::from(&profile.selection)))
         .bind(profile.credential)
+        .bind(profile.connection)
         .execute(db)
         .await?;
+
+    Ok(())
+}
+
+/// Lists a new profile in place of a listed one, pinned as it was, and moves the defaults and
+/// optionally the chats on the previous profile to it.
+async fn replace_profile(
+    db: &mut SqliteConnection,
+    previous: Uuid,
+    profile: &Profile,
+    move_chats: bool,
+) -> anyhow::Result<()> {
+    let id = profile.selection.revision;
+
+    let pinned: Option<bool> =
+        sqlx::query_scalar("UPDATE profiles SET listed=0 WHERE id=? AND listed=1 RETURNING pinned")
+            .bind(previous)
+            .fetch_optional(&mut *db)
+            .await?;
+
+    let pinned = pinned.ok_or(SelectionConflict)?;
+
+    insert_profile(db, profile).await?;
+
+    sqlx::query("UPDATE profiles SET pinned=? WHERE id=?")
+        .bind(pinned)
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+
+    sqlx::query("UPDATE defaults SET profile=? WHERE profile=?")
+        .bind(id)
+        .bind(previous)
+        .execute(&mut *db)
+        .await?;
+
+    sqlx::query("UPDATE defaults SET extraction=? WHERE extraction=?")
+        .bind(id)
+        .bind(previous)
+        .execute(&mut *db)
+        .await?;
+
+    if move_chats {
+        sqlx::query("UPDATE chats SET profile=? WHERE profile=?")
+            .bind(id)
+            .bind(previous)
+            .execute(&mut *db)
+            .await?;
+    }
 
     Ok(())
 }
@@ -91,19 +181,18 @@ async fn insert_profile(db: &mut SqliteConnection, profile: &Profile) -> anyhow:
 #[async_trait]
 impl InferenceStore for SqliteStore {
     async fn library(&self) -> anyhow::Result<Vec<LibraryEntry>> {
-        let rows = sqlx::query_as::<_, (Json<StoredSelection>, bool)>(
-            "SELECT selection, listed FROM profiles
-             WHERE listed=1 OR json_extract(selection, '$.provider')='local'
-             ORDER BY listed DESC, rowid",
+        let rows = sqlx::query_as::<_, (Json<StoredSelection>, bool, Option<Uuid>)>(
+            "SELECT selection, pinned, connection FROM profiles WHERE listed=1 ORDER BY rowid",
         )
         .fetch_all(&self.pool)
         .await?;
 
         Ok(rows
             .into_iter()
-            .map(|(Json(selection), listed)| LibraryEntry {
+            .map(|(Json(selection), pinned, connection)| LibraryEntry {
                 selection: selection.into(),
-                listed,
+                pinned,
+                connection,
             })
             .collect())
     }
@@ -145,9 +234,8 @@ impl InferenceStore for SqliteStore {
         Ok(())
     }
 
-    async fn set_listed(&self, revision: Uuid, listed: bool) -> anyhow::Result<()> {
-        sqlx::query("UPDATE profiles SET listed=? WHERE id=?")
-            .bind(listed)
+    async fn unlist(&self, revision: Uuid) -> anyhow::Result<()> {
+        sqlx::query("UPDATE profiles SET listed=0 WHERE id=?")
             .bind(revision)
             .execute(&self.pool)
             .await?;
@@ -155,12 +243,121 @@ impl InferenceStore for SqliteStore {
         Ok(())
     }
 
+    async fn set_pinned(&self, revision: Uuid, pinned: bool) -> anyhow::Result<()> {
+        let changed = sqlx::query("UPDATE profiles SET pinned=? WHERE id=? AND listed=1")
+            .bind(pinned)
+            .bind(revision)
+            .execute(&self.pool)
+            .await?;
+
+        ensure!(changed.rows_affected() == 1, SelectionConflict);
+
+        Ok(())
+    }
+
+    async fn connections(&self) -> anyhow::Result<Vec<Connection>> {
+        let rows = sqlx::query_as::<_, ConnectionRow>(
+            "SELECT id, json_quote(provider) AS provider, endpoint, credential
+             FROM connections ORDER BY rowid",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows.into_iter().map(Connection::from).collect())
+    }
+
+    async fn connection(&self, id: Uuid) -> anyhow::Result<Connection> {
+        let row = sqlx::query_as::<_, ConnectionRow>(
+            "SELECT id, json_quote(provider) AS provider, endpoint, credential
+             FROM connections WHERE id=?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.ok_or(SelectionConflict)?.into())
+    }
+
+    async fn add_connection(
+        &self,
+        connection: &Connection,
+        models: &[Profile],
+    ) -> anyhow::Result<()> {
+        let mut tx = self.pool.begin().await?;
+
+        sqlx::query(
+            "INSERT INTO connections (id, provider, endpoint, credential)
+             VALUES (?, json_extract(?, '$'), ?, ?)",
+        )
+        .bind(connection.id)
+        .bind(Json(StoredProvider::from(connection.provider)))
+        .bind(&connection.endpoint)
+        .bind(connection.credential)
+        .execute(&mut *tx)
+        .await?;
+
+        for profile in models {
+            insert_profile(&mut tx, profile).await?;
+        }
+
+        tx.commit().await?;
+
+        Ok(())
+    }
+
+    async fn update_connection(
+        &self,
+        connection: &Connection,
+        replacements: &[(Uuid, Profile)],
+        move_chats: bool,
+    ) -> anyhow::Result<()> {
+        let mut tx = self.pool.begin().await?;
+
+        let changed = sqlx::query("UPDATE connections SET endpoint=?, credential=? WHERE id=?")
+            .bind(&connection.endpoint)
+            .bind(connection.credential)
+            .bind(connection.id)
+            .execute(&mut *tx)
+            .await?;
+
+        ensure!(changed.rows_affected() == 1, SelectionConflict);
+
+        for (previous, profile) in replacements {
+            replace_profile(&mut tx, *previous, profile, move_chats).await?;
+        }
+
+        tx.commit().await?;
+
+        Ok(())
+    }
+
+    async fn remove_connection(&self, id: Uuid) -> anyhow::Result<()> {
+        let mut tx = self.pool.begin().await?;
+
+        sqlx::query("UPDATE profiles SET listed=0, connection=NULL WHERE connection=?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+
+        let removed = sqlx::query("DELETE FROM connections WHERE id=?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+
+        ensure!(removed.rows_affected() == 1, SelectionConflict);
+
+        tx.commit().await?;
+
+        Ok(())
+    }
+
     async fn profile(&self, id: Uuid) -> anyhow::Result<Profile> {
-        let row =
-            sqlx::query_as::<_, ProfileRow>("SELECT selection,credential FROM profiles WHERE id=?")
-                .bind(id)
-                .fetch_one(&self.pool)
-                .await?;
+        let row = sqlx::query_as::<_, ProfileRow>(
+            "SELECT selection,credential,connection FROM profiles WHERE id=?",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
 
         Ok(row.into())
     }
@@ -209,13 +406,11 @@ impl InferenceStore for SqliteStore {
     }
 
     async fn context_size(&self) -> anyhow::Result<ContextSize> {
-        let tokens: Option<u32> = sqlx::query_scalar("SELECT context_size FROM defaults")
+        let tokens: Option<Option<u32>> = sqlx::query_scalar("SELECT context_size FROM defaults")
             .fetch_optional(&self.pool)
             .await?;
 
-        Ok(tokens
-            .and_then(|tokens| ContextSize::try_from(tokens).ok())
-            .unwrap_or_default())
+        Ok(ContextSize::try_from(tokens.flatten()).unwrap_or_default())
     }
 
     async fn set_context_size(&self, size: ContextSize) -> anyhow::Result<()> {
@@ -231,7 +426,7 @@ impl InferenceStore for SqliteStore {
 
     async fn extraction(&self) -> anyhow::Result<Option<Profile>> {
         let row = sqlx::query_as::<_, ProfileRow>(
-            "SELECT p.selection, p.credential FROM defaults d
+            "SELECT p.selection, p.credential, p.connection FROM defaults d
              JOIN profiles p ON p.id = d.extraction WHERE p.listed = 1",
         )
         .fetch_optional(&self.pool)
@@ -277,49 +472,6 @@ impl InferenceStore for SqliteStore {
 
         Ok(())
     }
-
-    async fn replace(
-        &self,
-        previous: Uuid,
-        profile: &Profile,
-        move_chats: bool,
-    ) -> anyhow::Result<()> {
-        let mut tx = self.pool.begin().await?;
-        let id = profile.selection.revision;
-
-        let hidden = sqlx::query("UPDATE profiles SET listed=0 WHERE id=? AND listed=1")
-            .bind(previous)
-            .execute(&mut *tx)
-            .await?;
-
-        ensure!(hidden.rows_affected() == 1, SelectionConflict);
-
-        insert_profile(&mut tx, profile).await?;
-
-        sqlx::query("UPDATE defaults SET profile=? WHERE profile=?")
-            .bind(id)
-            .bind(previous)
-            .execute(&mut *tx)
-            .await?;
-
-        sqlx::query("UPDATE defaults SET extraction=? WHERE extraction=?")
-            .bind(id)
-            .bind(previous)
-            .execute(&mut *tx)
-            .await?;
-
-        if move_chats {
-            sqlx::query("UPDATE chats SET profile=? WHERE profile=?")
-                .bind(id)
-                .bind(previous)
-                .execute(&mut *tx)
-                .await?;
-        }
-
-        tx.commit().await?;
-
-        Ok(())
-    }
 }
 
 const THINKING: [Thinking; 5] = [
@@ -346,7 +498,12 @@ mod tests {
 
     #[test]
     fn selections_keep_their_stored_json() {
-        for (provider, name) in [(Provider::Custom, "custom"), (Provider::Local, "local")] {
+        for (provider, name) in [
+            (Provider::Custom, "custom"),
+            (Provider::Local, "local"),
+            (Provider::OpenAi, "openai"),
+            (Provider::Anthropic, "anthropic"),
+        ] {
             let selection = Selection {
                 revision: Uuid::nil(),
                 provider,

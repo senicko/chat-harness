@@ -86,6 +86,12 @@
   --sidebar-ring: oklch(0.709 0.01 56.259);
   --paper: oklch(1 0 0);
   --paper-edge: oklch(0 0 0 / 5%);
+  --search-match: color-mix(in oklab, oklch(0.88 0.17 95) 55%, transparent);
+  --search-match-active: color-mix(
+    in oklab,
+    oklch(0.76 0.17 60) 75%,
+    transparent
+  );
 }
 
 @media (prefers-color-scheme: dark) {
@@ -146,11 +152,11 @@
 
 /* Matches of a search in a PDF, and the one being shown. */
 ::highlight(pdf-match) {
-  background-color: color-mix(in oklab, oklch(0.88 0.17 95) 55%, transparent);
+  background-color: var(--search-match);
 }
 
 ::highlight(pdf-match-active) {
-  background-color: color-mix(in oklab, oklch(0.76 0.17 60) 75%, transparent);
+  background-color: var(--search-match-active);
 }
 
 /* A selected or current item in the colors of a secondary button. */
@@ -302,4 +308,37 @@
       transparent
     );
   }
+}
+
+.list-scroller {
+  overscroll-behavior-y: contain;
+
+  &::-webkit-scrollbar,
+  &::-webkit-scrollbar-corner {
+    width: 10px;
+    height: 10px;
+    background: transparent;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 9999px;
+    background-clip: padding-box;
+    background-color: color-mix(
+      in oklab,
+      var(--muted-foreground) 45%,
+      transparent
+    );
+  }
+}
+
+.edge-fade {
+  padding-block: --spacing(3);
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black --spacing(3),
+    black calc(100% - --spacing(3)),
+    transparent
+  );
 }

@@ -64,8 +64,11 @@ pub enum Method {
     Subscribe,
     Unsubscribe,
     GetInference,
-    AddEndpoint,
-    UpdateEndpoint,
+    ListConnections,
+    AddConnection,
+    UpdateConnection,
+    RemoveConnection,
+    AddModel,
     ListModels,
     ChooseModel,
     HideModel,
@@ -78,7 +81,7 @@ pub enum Method {
     InstallModel,
     PauseModel,
     UninstallModel,
-    SetModelAvailable,
+    PinModel,
     ListAttachments,
     AttachDocument,
     RelinkAttachment,
@@ -91,12 +94,14 @@ impl Method {
     fn changes_shared_state(&self) -> bool {
         matches!(
             self,
-            Method::AddEndpoint
-                | Method::UpdateEndpoint
+            Method::AddConnection
+                | Method::UpdateConnection
+                | Method::RemoveConnection
+                | Method::AddModel
                 | Method::InstallModel
                 | Method::PauseModel
                 | Method::UninstallModel
-                | Method::SetModelAvailable
+                | Method::PinModel
                 | Method::ChooseModel
                 | Method::ChooseExtractionModel
                 | Method::SetThinking
@@ -431,7 +436,7 @@ pub async fn chat_request(
     params: Value,
     events: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Reply {
-    let seconds = if matches!(method, Method::AddEndpoint | Method::UpdateEndpoint) {
+    let seconds = if matches!(method, Method::AddConnection | Method::UpdateConnection) {
         105
     } else {
         30
@@ -569,7 +574,7 @@ mod tests {
     #[test]
     fn responses_follow_request_ids_even_when_the_engine_reorders_them() {
         let mut bridge = Bridge::default();
-        let (first, mut a) = request(1, 1, Method::AddEndpoint);
+        let (first, mut a) = request(1, 1, Method::AddConnection);
         let (second, mut b) = request(2, 1, Method::ListChats);
 
         bridge.encode(first).unwrap();
@@ -583,7 +588,7 @@ mod tests {
         assert_eq!(b.try_recv().unwrap().unwrap(), json!([]));
         assert!(matches!(
             bridge.dispatch(json!({"id":"1","type":"error","code":"conflict","message":"stale"})),
-            Some(Method::AddEndpoint)
+            Some(Method::AddConnection)
         ));
         assert_eq!(
             a.try_recv().unwrap().unwrap_err(),

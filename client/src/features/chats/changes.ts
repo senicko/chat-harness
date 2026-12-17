@@ -6,17 +6,19 @@ import { inferenceKeys } from "@/features/inference/queries"
 import { chatKeys } from "./queries"
 
 const chatLists = [chatKeys.list, chatKeys.archived]
-const sent = [chatKeys.list, chatKeys.allMessages, inferenceKeys.selections]
+const sendKeys = [chatKeys.list, chatKeys.allMessages, inferenceKeys.selections]
 
-const changedData = new Map<string, QueryKey[]>([
+const changedKeysByMethod = new Map<string, QueryKey[]>([
   ["createChat", chatLists],
   ["archiveChat", chatLists],
   ["restoreChat", chatLists],
   ["deleteChat", [...chatLists, attachmentKeys.all]],
-  ["sendMessage", sent],
-  ["sendNow", sent],
-  ["addEndpoint", [inferenceKeys.all]],
-  ["updateEndpoint", [inferenceKeys.all]],
+  ["sendMessage", sendKeys],
+  ["sendNow", sendKeys],
+  ["addConnection", [inferenceKeys.all]],
+  ["updateConnection", [inferenceKeys.all]],
+  ["removeConnection", [inferenceKeys.all]],
+  ["addModel", [inferenceKeys.all]],
   ["chooseModel", [inferenceKeys.all]],
   ["chooseExtractionModel", [inferenceKeys.all]],
   ["setThinking", [inferenceKeys.thinking]],
@@ -25,7 +27,7 @@ const changedData = new Map<string, QueryKey[]>([
   ["installModel", [inferenceKeys.all]],
   ["pauseModel", [inferenceKeys.all]],
   ["uninstallModel", [inferenceKeys.all]],
-  ["setModelAvailable", [inferenceKeys.all]],
+  ["pinModel", [inferenceKeys.all]],
   ["attachDocument", [attachmentKeys.all]],
   ["relinkAttachment", [attachmentKeys.all]],
   ["detachAttachment", [attachmentKeys.all]],
@@ -39,7 +41,7 @@ const changedData = new Map<string, QueryKey[]>([
  */
 export function changedQueryKeys(method: string | null): QueryKey[] {
   return (
-    (method !== null && changedData.get(method)) || [
+    (method !== null && changedKeysByMethod.get(method)) || [
       chatKeys.all,
       attachmentKeys.all,
       inferenceKeys.all,

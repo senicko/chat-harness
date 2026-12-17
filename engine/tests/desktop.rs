@@ -76,10 +76,25 @@ impl Session {
         response["value"].clone()
     }
 
+    /// Connects a custom server and returns its ID.
+    async fn connect(&mut self, endpoint: &str) -> Value {
+        let edit = json!({"provider":"custom","endpoint":endpoint});
+
+        self.call("addConnection", edit).await["id"].clone()
+    }
+
+    /// Adds a server with one model, makes it the default for new chats and opens a chat on it.
     async fn configure(&mut self, endpoint: &str, model: &str) -> (Value, Value) {
-        let edit =
-            json!({"provider":"custom","endpoint":endpoint,"model":model,"makeDefault":true});
-        let settings = self.call("addEndpoint", edit).await;
+        let connection = self.connect(endpoint).await;
+        let settings = self
+            .call("addModel", json!({"connectionId":connection,"model":model}))
+            .await;
+        let default = self.call("getInference", json!({})).await;
+        self.call(
+            "chooseModel",
+            json!({"expected":default["revision"],"revision":settings["revision"]}),
+        )
+        .await;
         let chat = self
             .call(
                 "createChat",
@@ -242,7 +257,7 @@ async fn the_library_lists_local_models_and_preserves_chat_selections() {
             .iter()
             .all(|m| m["status"]["state"] == "missing" && m["size"].as_u64().unwrap() > 0)
     );
-    assert!(models.iter().all(|m| m["available"] == true));
+    assert!(models.iter().all(|m| m["pinned"] == true));
     assert_eq!(
         session
             .request("uninstallModel", json!({"model":"Unknown"}))
@@ -263,16 +278,25 @@ async fn the_library_lists_local_models_and_preserves_chat_selections() {
     );
 
     let url = endpoint("alpha").await;
-    let mut add = json!({"provider":"custom","endpoint":"http://example.com/generate","model":"alpha","makeDefault":true});
+    let insecure = json!({"provider":"custom","endpoint":"http://example.com/generate"});
     assert_eq!(
-        session.request("addEndpoint", add.clone()).await["code"],
+        session.request("addConnection", insecure).await["code"],
+        "invalid"
+    );
+    let keyless = json!({"provider":"anthropic"});
+    assert_eq!(
+        session.request("addConnection", keyless).await["code"],
         "invalid"
     );
     assert_eq!(session.call("listModels", json!({})).await, items);
 
     let (chat, alpha) = session.configure(&url, "alpha").await;
-    add["endpoint"] = json!(url);
-    assert_eq!(session.request("addEndpoint", add).await["code"], "invalid");
+    let connections = session.call("listConnections", json!({})).await;
+    let again = json!({"connectionId":connections[0]["id"],"model":"alpha"});
+    assert_eq!(session.request("addModel", again).await["code"], "invalid");
+    session
+        .call("pinModel", json!({"revision":alpha,"pinned":false}))
+        .await;
     let (_, beta) = session.configure(&endpoint("beta").await, "beta").await;
     let change = json!({"expected":beta,"revision":alpha});
     session.call("chooseModel", change.clone()).await;
@@ -291,6 +315,8 @@ async fn the_library_lists_local_models_and_preserves_chat_selections() {
     assert_eq!(library.as_array().unwrap().len(), 23);
     assert_eq!(library[22]["revision"], alpha);
     assert_eq!(library[22]["status"]["state"], "ready");
+    assert_eq!(library[22]["pinned"], false);
+    assert_eq!(library[22]["connectionId"], connections[0]["id"]);
     assert_eq!(
         session.call("getInference", json!({"chatId":chat})).await["revision"],
         beta
@@ -305,56 +331,68 @@ async fn the_library_lists_local_models_and_preserves_chat_selections() {
 }
 
 #[tokio::test]
-async fn editing_an_endpoint_replaces_it_and_moves_chats_only_to_the_same_url() {
+async fn editing_a_connection_replaces_its_models_and_moves_chats_only_to_the_same_url() {
     let dir = Directory::new();
     let mut session = Session::start(&dir.0).await;
     let url = endpoint("alpha").await;
     let (chat, alpha) = session.configure(&url, "alpha").await;
+    let id = session.call("listConnections", json!({})).await[0]["id"].clone();
+    let external = |library: &Value| -> Vec<Value> {
+        library
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["provider"] != "local")
+            .map(|item| item["revision"].clone())
+            .collect()
+    };
 
-    let renamed = json!({"revision":alpha,"provider":"custom","endpoint":url,"model":"alpha"});
-    let same_url = session.call("updateEndpoint", renamed.clone()).await;
-    assert_ne!(same_url["revision"], alpha);
+    let same_url = json!({"id":id,"provider":"custom","endpoint":url});
+    session.call("updateConnection", same_url).await;
+    let [same] = external(&session.call("listModels", json!({})).await)
+        .try_into()
+        .unwrap();
+    assert_ne!(same, alpha);
     assert_eq!(
-        session.request("updateEndpoint", renamed).await["code"],
+        session.call("getInference", json!({"chatId":chat})).await["revision"],
+        same
+    );
+    assert_eq!(
+        session.call("getInference", json!({})).await["revision"],
+        same
+    );
+
+    let moved = json!({"id":id,"provider":"custom","endpoint":endpoint("alpha").await});
+    session.call("updateConnection", moved).await;
+    let library = session.call("listModels", json!({})).await;
+    let [new_url] = external(&library).try_into().unwrap();
+    assert_eq!(
+        session.call("getInference", json!({"chatId":chat})).await["revision"],
+        same
+    );
+    assert_eq!(
+        session.call("getInference", json!({})).await["revision"],
+        new_url
+    );
+
+    let broken = json!({"id":id,"provider":"custom","endpoint":"http://example.com/generate"});
+    assert_eq!(
+        session.request("updateConnection", broken).await["code"],
         "invalid"
     );
+    let hosted = json!({"id":id,"provider":"openai","key":"sk-test"});
     assert_eq!(
-        session.call("getInference", json!({"chatId":chat})).await["revision"],
-        same_url["revision"]
-    );
-    assert_eq!(
-        session.call("getInference", json!({})).await["revision"],
-        same_url["revision"]
-    );
-
-    let moved = endpoint("alpha").await;
-    let edit = json!({"revision":same_url["revision"],"provider":"custom","endpoint":moved,"model":"alpha"});
-    let new_url = session.call("updateEndpoint", edit).await;
-    assert_eq!(
-        session.call("getInference", json!({"chatId":chat})).await["revision"],
-        same_url["revision"]
-    );
-    assert_eq!(
-        session.call("getInference", json!({})).await["revision"],
-        new_url["revision"]
-    );
-
-    let library = session.call("listModels", json!({})).await;
-    let external: Vec<_> = library
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|item| item["provider"] != "local")
-        .collect();
-    assert_eq!(external.len(), 1);
-    assert_eq!(external[0]["revision"], new_url["revision"]);
-
-    let broken = json!({"revision":new_url["revision"],"provider":"custom","endpoint":"http://example.com/generate","model":"alpha"});
-    assert_eq!(
-        session.request("updateEndpoint", broken).await["code"],
+        session.request("updateConnection", hosted).await["code"],
         "invalid"
     );
     assert_eq!(session.call("listModels", json!({})).await, library);
+
+    session.call("removeConnection", json!({"id":id})).await;
+    assert!(external(&session.call("listModels", json!({})).await).is_empty());
+    assert_eq!(
+        session.call("getInference", json!({"chatId":chat})).await["revision"],
+        same
+    );
     session.close().await;
 }
 

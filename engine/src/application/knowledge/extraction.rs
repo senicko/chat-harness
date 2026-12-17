@@ -20,7 +20,7 @@ use crate::domain::{
 };
 
 /// The version of the extraction prompt and schema, recorded with each run.
-pub const PROMPT_VERSION: u32 = 1;
+const PROMPT_VERSION: u32 = 1;
 
 const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -36,7 +36,7 @@ const MAX_PREDICATE_CHARS: usize = 60;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, thiserror::Error)]
-pub enum ExtractionError {
+enum ExtractionError {
     /// The model could not be reached or stopped before answering.
     #[error("the model failed: {0:#}")]
     Model(anyhow::Error),
@@ -95,9 +95,9 @@ Passage:
     )
 }
 
-/// Asks a model for the entities and facts of one passage. Fails with Invalid when the reply does
-/// not match the schema, so that no guessed structure reaches the graph.
-pub async fn extract(
+/// Asks a model for the entities and facts of one passage. Fails with Model when the model cannot
+/// be reached or stops early, and with Invalid when the reply does not match the schema.
+async fn extract(
     provider: &dyn LlmProvider,
     document: &str,
     passage: &str,
@@ -123,7 +123,7 @@ pub async fn extract(
 
     while let Some(chunk) = stream.next().await {
         match chunk.map_err(ExtractionError::Model)? {
-            ReplyChunk::Reasoning(_) => {}
+            ReplyChunk::Reasoning(_) | ReplyChunk::Replay(_) => {}
             ReplyChunk::Content(text) => {
                 reply.push_str(&text);
 
@@ -157,6 +157,7 @@ where
 {
     let model = models.resolve().await.map_err(|error| {
         tracing::warn!(chat = %chat_id, "could not resolve the fact reading model: {error:#}");
+
         IndexFailure::ExtractionModel
     })?;
 
@@ -187,10 +188,12 @@ where
             Ok(extraction) => extraction,
             Err(ExtractionError::Invalid(error)) => {
                 tracing::debug!(chunk, "unusable extraction: {error:#}");
+
                 Default::default()
             }
             Err(ExtractionError::Model(error)) => {
                 tracing::warn!(chunk, "extraction failed: {error:#}");
+
                 failures += 1;
 
                 if failures == MAX_MODEL_FAILURES {
@@ -239,8 +242,8 @@ fn parse(reply: &str) -> anyhow::Result<ChunkExtraction> {
         .into_iter()
         .map(|entity| {
             Ok(ExtractedEntity {
-                name: text(entity.name, MAX_NAME_CHARS)?,
-                kind: text(entity.kind.to_lowercase(), MAX_PREDICATE_CHARS)?,
+                name: bounded_text(entity.name, MAX_NAME_CHARS)?,
+                kind: bounded_text(entity.kind.to_lowercase(), MAX_PREDICATE_CHARS)?,
             })
         })
         .collect::<anyhow::Result<_>>()?;
@@ -255,9 +258,9 @@ fn parse(reply: &str) -> anyhow::Result<ChunkExtraction> {
             );
 
             Ok(Statement {
-                subject: text(fact.subject, MAX_NAME_CHARS)?,
-                predicate: text(fact.predicate, MAX_PREDICATE_CHARS)?,
-                object: text(fact.object, MAX_NAME_CHARS)?,
+                subject: bounded_text(fact.subject, MAX_NAME_CHARS)?,
+                predicate: bounded_text(fact.predicate, MAX_PREDICATE_CHARS)?,
+                object: bounded_text(fact.object, MAX_NAME_CHARS)?,
                 confidence: fact.confidence,
             })
         })
@@ -266,7 +269,7 @@ fn parse(reply: &str) -> anyhow::Result<ChunkExtraction> {
     Ok(ChunkExtraction { entities, facts })
 }
 
-fn text(value: String, max_chars: usize) -> anyhow::Result<String> {
+fn bounded_text(value: String, max_chars: usize) -> anyhow::Result<String> {
     let value = value.trim();
     ensure!(
         !value.is_empty() && value.chars().count() <= max_chars,

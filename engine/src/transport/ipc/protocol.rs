@@ -6,13 +6,11 @@ use uuid::Uuid;
 
 use super::subscriptions::SubscriptionError;
 use crate::{
-    application::{chat::ChatError, inference::InvalidSetting, knowledge::AttachmentError},
     domain::{
         chat::{ChatId, MessageId},
-        inference::{ContextSize, SelectionConflict},
         knowledge::AttachmentId,
     },
-    transport::wire::{ErrorCode, Frame, ProviderDto, ThinkingDto},
+    transport::wire::{ContextTokens, ErrorCode, Frame, ProviderDto, ThinkingDto, classify},
 };
 
 #[derive(Deserialize)]
@@ -76,19 +74,26 @@ pub(super) enum Command {
     GetInference {
         chat_id: Option<ChatId>,
     },
-    AddEndpoint {
+    ListConnections {},
+    AddConnection {
         provider: ProviderDto,
-        model: String,
+        #[serde(default)]
         endpoint: String,
         key: Option<String>,
-        make_default: bool,
     },
-    UpdateEndpoint {
-        revision: Uuid,
+    UpdateConnection {
+        id: Uuid,
         provider: ProviderDto,
-        model: String,
+        #[serde(default)]
         endpoint: String,
         key: Option<String>,
+    },
+    RemoveConnection {
+        id: Uuid,
+    },
+    AddModel {
+        connection_id: Uuid,
+        model: String,
     },
     ListModels {},
     ChooseModel {
@@ -120,9 +125,9 @@ pub(super) enum Command {
     UninstallModel {
         model: String,
     },
-    SetModelAvailable {
+    PinModel {
         revision: Uuid,
-        available: bool,
+        pinned: bool,
     },
     ListAttachments {
         chat_id: ChatId,
@@ -154,19 +159,6 @@ pub(super) enum Command {
     },
 }
 
-/// A context size in tokens. Requests with a size that cannot be chosen are invalid.
-#[derive(Deserialize)]
-#[serde(try_from = "u32")]
-pub(super) struct ContextTokens(pub ContextSize);
-
-impl TryFrom<u32> for ContextTokens {
-    type Error = String;
-
-    fn try_from(tokens: u32) -> Result<Self, Self::Error> {
-        ContextSize::try_from(tokens).map(Self)
-    }
-}
-
 pub(super) fn result(id: &str, value: Value) -> Frame {
     Frame::Result {
         id: id.to_owned(),
@@ -175,7 +167,16 @@ pub(super) fn result(id: &str, value: Value) -> Frame {
 }
 
 pub(super) fn failure(id: &str, error: anyhow::Error) -> Frame {
-    let (code, message) = classify(&error);
+    let (code, message) = if let Some(subscription) = error.downcast_ref::<SubscriptionError>() {
+        let code = match subscription {
+            SubscriptionError::Limit => ErrorCode::Invalid,
+            SubscriptionError::Duplicate => ErrorCode::Conflict,
+        };
+
+        (code, subscription.to_string())
+    } else {
+        classify(&error)
+    };
 
     if code == ErrorCode::Internal {
         tracing::error!("request {id} failed: {error:#}");
@@ -188,64 +189,12 @@ pub(super) fn failure(id: &str, error: anyhow::Error) -> Frame {
     }
 }
 
-/// Chooses the error code and the message shown to the user. Errors the user cannot act on are
-/// internal and keep their details out of the message.
-fn classify(error: &anyhow::Error) -> (ErrorCode, String) {
-    if let Some(chat) = error.downcast_ref::<ChatError>() {
-        let code = match chat {
-            ChatError::Unexpected(inner) => return classify(inner),
-            ChatError::RequestConflict | ChatError::ChatBusy(_) => ErrorCode::Conflict,
-            ChatError::ChatNotFound(_) | ChatError::MessageNotFound(_) => ErrorCode::NotFound,
-        };
-
-        return (code, chat.to_string());
-    }
-
-    if let Some(attachment) = error.downcast_ref::<AttachmentError>() {
-        let code = match attachment {
-            AttachmentError::Unexpected(inner) => return classify(inner),
-            AttachmentError::InvalidPath
-            | AttachmentError::NotPdf
-            | AttachmentError::InvalidReadingPosition => ErrorCode::Invalid,
-            AttachmentError::ContentMismatch => ErrorCode::Mismatch,
-            AttachmentError::ChatNotFound(_)
-            | AttachmentError::AttachmentNotFound(_)
-            | AttachmentError::FileNotFound(_) => ErrorCode::NotFound,
-        };
-
-        return (code, attachment.to_string());
-    }
-
-    if let Some(subscription) = error.downcast_ref::<SubscriptionError>() {
-        let code = match subscription {
-            SubscriptionError::Limit => ErrorCode::Invalid,
-            SubscriptionError::Duplicate => ErrorCode::Conflict,
-        };
-
-        return (code, subscription.to_string());
-    }
-
-    if let Some(invalid) = error.downcast_ref::<InvalidSetting>() {
-        return (ErrorCode::Invalid, invalid.to_string());
-    }
-
-    if error.is::<SelectionConflict>() {
-        return (ErrorCode::Conflict, SelectionConflict.to_string());
-    }
-
-    (
-        ErrorCode::Internal,
-        "Could not complete the request.".into(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use serde_json::json;
 
     use super::*;
+    use crate::application::inference::{InferenceError, InvalidSetting};
 
     fn encoded(frame: Frame) -> Value {
         serde_json::to_value(frame).unwrap()
@@ -256,44 +205,15 @@ mod tests {
     }
 
     #[test]
-    fn errors_map_to_their_wire_codes() {
-        let id = Uuid::nil();
-
-        assert_eq!(code(ChatError::ChatNotFound(id)), "notFound");
-        assert_eq!(code(ChatError::MessageNotFound(id)), "notFound");
-        assert_eq!(code(ChatError::ChatBusy(id)), "conflict");
-        assert_eq!(code(ChatError::RequestConflict), "conflict");
-        assert_eq!(code(AttachmentError::NotPdf), "invalid");
-        assert_eq!(code(AttachmentError::InvalidPath), "invalid");
-        assert_eq!(code(AttachmentError::InvalidReadingPosition), "invalid");
-        assert_eq!(code(AttachmentError::ContentMismatch), "mismatch");
-        assert_eq!(
-            code(AttachmentError::FileNotFound(PathBuf::new())),
-            "notFound"
-        );
-        assert_eq!(code(AttachmentError::AttachmentNotFound(id)), "notFound");
+    fn subscription_errors_map_to_their_wire_codes() {
         assert_eq!(code(SubscriptionError::Duplicate), "conflict");
         assert_eq!(code(SubscriptionError::Limit), "invalid");
-        assert_eq!(code(InvalidSetting("Enter a model ID.")), "invalid");
-        assert_eq!(code(SelectionConflict), "conflict");
-        assert_eq!(code(anyhow::anyhow!("disk full")), "internal");
-    }
-
-    #[test]
-    fn wrapped_errors_are_classified_by_their_cause() {
-        let conflict = ChatError::Unexpected(SelectionConflict.into());
-        let internal = AttachmentError::Unexpected(anyhow::anyhow!("disk full"));
-
-        assert_eq!(code(conflict), "conflict");
-        assert_eq!(
-            encoded(failure("1", internal.into()))["message"],
-            "Could not complete the request."
-        );
     }
 
     #[test]
     fn messages_of_known_errors_reach_the_user() {
-        let frame = encoded(failure("9", InvalidSetting("Enter a model ID.").into()));
+        let invalid = InferenceError::from(InvalidSetting("Enter a model ID."));
+        let frame = encoded(failure("9", invalid.into()));
 
         assert_eq!(
             frame,
@@ -303,13 +223,14 @@ mod tests {
 
     #[test]
     fn only_listed_context_sizes_can_be_requested() {
-        let request = |tokens: u32| {
+        let request = |tokens: Option<u32>| {
             serde_json::from_value::<Request>(json!({
                 "id": "1", "method": "setContextSize", "params": {"tokens": tokens}
             }))
         };
 
-        assert!(request(32_768).is_ok());
-        assert!(request(4_096).is_err());
+        assert!(request(Some(32_768)).is_ok());
+        assert!(request(None).is_ok());
+        assert!(request(Some(4_096)).is_err());
     }
 }
